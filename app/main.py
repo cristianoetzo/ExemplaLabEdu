@@ -3,7 +3,7 @@ import secrets
 import hashlib
 import hmac
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, date
 import sqlite3
 import tempfile
 from fastapi import FastAPI, Request, Form, HTTPException, UploadFile, File
@@ -18,7 +18,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.9")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.10")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -1095,5 +1095,168 @@ def delete_document(request: Request, document_id: int, csrf: str = Form(...)):
         if stored_path and stored_path.is_file():
             stored_path.unlink()
         return RedirectResponse("/documents", status_code=303)
+    finally:
+        db.close()
+
+
+# --- Sessioni d'esame e candidati (v1.0.10) ---
+
+EXAM_SESSION_STATUSES = {
+    "programmato": "Programmato",
+    "in_svolgimento": "In svolgimento",
+    "concluso": "Concluso",
+    "annullato": "Annullato",
+}
+EXAM_OUTCOMES = {
+    "da_valutare": "Da valutare",
+    "idoneo": "Idoneo",
+    "non_idoneo": "Non idoneo",
+    "assente": "Assente",
+    "rinviato": "Rinviato",
+}
+
+
+@app.get("/exams", response_class=HTMLResponse)
+def exams_page(request: Request, session_id: int = 0):
+    db = SessionLocal()
+    try:
+        ctx = module_context(request, db, "Esami")
+        if ctx is None:
+            return RedirectResponse("/login", status_code=303)
+        editions = db.scalars(
+            select(models.CourseEdition).order_by(models.CourseEdition.start_date, models.CourseEdition.code)
+        ).all()
+        courses = {c.id: c for c in db.scalars(select(models.Course)).all()}
+        sessions = db.scalars(
+            select(models.ExamSession).order_by(models.ExamSession.exam_date.desc(), models.ExamSession.id.desc())
+        ).all()
+        session_map = {x.id: x for x in sessions}
+        selected_session = session_map.get(session_id) if session_id else None
+        candidates = []
+        available_enrollments = []
+        if selected_session:
+            candidates = db.scalars(
+                select(models.ExamCandidate)
+                .where(models.ExamCandidate.exam_session_id == selected_session.id)
+                .order_by(models.ExamCandidate.id)
+            ).all()
+            existing_student_ids = {c.student_id for c in candidates}
+            enrollments = db.scalars(
+                select(models.Enrollment)
+                .where(models.Enrollment.edition_id == selected_session.edition_id)
+                .order_by(models.Enrollment.id)
+            ).all()
+            available_enrollments = [
+                e for e in enrollments
+                if e.status not in {"ritirato", "escluso"} and e.student_id not in existing_student_ids
+            ]
+        ctx.update({
+            "editions": editions, "courses": courses, "sessions": sessions,
+            "selected_session": selected_session, "candidates": candidates,
+            "available_enrollments": available_enrollments,
+            "session_statuses": EXAM_SESSION_STATUSES, "outcomes": EXAM_OUTCOMES,
+        })
+        return templates.TemplateResponse("exams.html", ctx)
+    finally:
+        db.close()
+
+
+@app.post("/exams")
+def create_exam_session(request: Request, edition_id: int = Form(...), exam_date: str = Form(...),
+                        exam_type: str = Form("Esame finale"), location: str = Form(""),
+                        commission: str = Form(""), notes: str = Form(""), csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        user = require_user(request, db)
+        if user.role == "lettura":
+            raise HTTPException(status_code=403, detail="Profilo in sola lettura")
+        if not db.get(models.CourseEdition, edition_id):
+            raise HTTPException(status_code=404, detail="Edizione non trovata.")
+        parsed_date = parse_date(exam_date)
+        if not parsed_date:
+            raise HTTPException(status_code=400, detail="La data dell'esame è obbligatoria.")
+        clean_type = exam_type.strip() or "Esame finale"
+        exam = models.ExamSession(
+            edition_id=edition_id, exam_date=parsed_date, exam_type=clean_type[:120],
+            location=location.strip() or None, commission=commission.strip() or None,
+            notes=notes.strip() or None, status="programmato"
+        )
+        db.add(exam)
+        db.commit()
+        return RedirectResponse(f"/exams?session_id={exam.id}", status_code=303)
+    finally:
+        db.close()
+
+
+@app.post("/exams/{session_id}/status")
+def update_exam_session_status(request: Request, session_id: int, status: str = Form(...), csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        user = require_user(request, db)
+        if user.role == "lettura":
+            raise HTTPException(status_code=403, detail="Profilo in sola lettura")
+        exam = db.get(models.ExamSession, session_id)
+        if not exam:
+            raise HTTPException(status_code=404, detail="Sessione d'esame non trovata.")
+        if status not in EXAM_SESSION_STATUSES:
+            raise HTTPException(status_code=400, detail="Stato della sessione non valido.")
+        exam.status = status
+        db.commit()
+        return RedirectResponse(f"/exams?session_id={session_id}", status_code=303)
+    finally:
+        db.close()
+
+
+@app.post("/exams/{session_id}/candidates")
+def add_exam_candidate(request: Request, session_id: int, enrollment_id: int = Form(...), csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        user = require_user(request, db)
+        if user.role == "lettura":
+            raise HTTPException(status_code=403, detail="Profilo in sola lettura")
+        exam = db.get(models.ExamSession, session_id)
+        if not exam:
+            raise HTTPException(status_code=404, detail="Sessione d'esame non trovata.")
+        enrollment = db.get(models.Enrollment, enrollment_id)
+        if not enrollment or enrollment.edition_id != exam.edition_id or enrollment.status in {"ritirato", "escluso"}:
+            raise HTTPException(status_code=400, detail="L'allievo non risulta iscritto all'edizione selezionata.")
+        existing = db.scalar(
+            select(models.ExamCandidate).where(
+                models.ExamCandidate.exam_session_id == session_id,
+                models.ExamCandidate.student_id == enrollment.student_id
+            )
+        )
+        if existing:
+            raise HTTPException(status_code=400, detail="Allievo già presente tra i candidati.")
+        db.add(models.ExamCandidate(exam_session_id=session_id, student_id=enrollment.student_id))
+        db.commit()
+        return RedirectResponse(f"/exams?session_id={session_id}", status_code=303)
+    finally:
+        db.close()
+
+
+@app.post("/exam-candidates/{candidate_id}/edit")
+def update_exam_candidate(request: Request, candidate_id: int, outcome: str = Form(...),
+                          grade: str = Form(""), notes: str = Form(""), csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        user = require_user(request, db)
+        if user.role == "lettura":
+            raise HTTPException(status_code=403, detail="Profilo in sola lettura")
+        candidate = db.get(models.ExamCandidate, candidate_id)
+        if not candidate:
+            raise HTTPException(status_code=404, detail="Candidato non trovato.")
+        if outcome not in EXAM_OUTCOMES:
+            raise HTTPException(status_code=400, detail="Esito non valido.")
+        candidate.outcome = outcome
+        candidate.grade = grade.strip()[:40] or None
+        candidate.notes = notes.strip() or None
+        session_id = candidate.exam_session_id
+        db.commit()
+        return RedirectResponse(f"/exams?session_id={session_id}", status_code=303)
     finally:
         db.close()
