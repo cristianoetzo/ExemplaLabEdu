@@ -18,7 +18,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.5")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.6")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -624,3 +624,74 @@ async def import_database(request: Request, csrf: str = Form(...), backup_file: 
         await backup_file.close()
         if candidate_path and os.path.exists(candidate_path):
             os.unlink(candidate_path)
+
+
+# --- Logo aziendale personalizzabile (v1.0.6) ---
+
+LOGO_FILES = {
+    ".png": ("company-logo.png", "image/png", lambda b: b.startswith(bytes.fromhex("89504e470d0a1a0a"))),
+    ".jpg": ("company-logo.jpg", "image/jpeg", lambda b: b.startswith(bytes.fromhex("ffd8ff"))),
+    ".jpeg": ("company-logo.jpg", "image/jpeg", lambda b: b.startswith(bytes.fromhex("ffd8ff"))),
+    ".webp": ("company-logo.webp", "image/webp", lambda b: len(b) >= 12 and b[:4] == b"RIFF" and b[8:12] == b"WEBP"),
+}
+
+
+def current_logo():
+    for ext in (".png", ".jpg", ".webp"):
+        path = DATA_DIR / ("company-logo" + ext)
+        if path.is_file():
+            return path
+    return None
+
+
+@app.get("/branding/logo")
+def company_logo():
+    path = current_logo()
+    if not path:
+        raise HTTPException(status_code=404, detail="Logo aziendale non configurato.")
+    media = "image/png" if path.suffix == ".png" else ("image/webp" if path.suffix == ".webp" else "image/jpeg")
+    return FileResponse(path, media_type=media, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/settings/logo")
+async def upload_company_logo(request: Request, csrf: str = Form(...), logo_file: UploadFile = File(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        require_admin(request, db)
+        suffix = Path(logo_file.filename or "").suffix.lower()
+        if suffix not in LOGO_FILES:
+            raise HTTPException(status_code=400, detail="Formato non supportato. Usa PNG, JPG o WEBP.")
+        content = await logo_file.read(3 * 1024 * 1024 + 1)
+        if not content or len(content) > 3 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Il logo deve avere dimensione massima di 3 MB.")
+        target_name, media_type, validator = LOGO_FILES[suffix]
+        if not validator(content):
+            raise HTTPException(status_code=400, detail="Il file non corrisponde a un'immagine valida nel formato selezionato.")
+        temp_path = DATA_DIR / ("." + target_name + ".upload")
+        final_path = DATA_DIR / target_name
+        with open(temp_path, "wb") as stream:
+            stream.write(content)
+        os.replace(temp_path, final_path)
+        for other in ("company-logo.png", "company-logo.jpg", "company-logo.webp"):
+            other_path = DATA_DIR / other
+            if other_path != final_path and other_path.exists():
+                other_path.unlink()
+        return RedirectResponse("/settings?logo=ok", status_code=303)
+    finally:
+        db.close()
+        await logo_file.close()
+
+
+@app.post("/settings/logo/delete")
+def delete_company_logo(request: Request, csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        require_admin(request, db)
+        path = current_logo()
+        if path and path.exists():
+            path.unlink()
+        return RedirectResponse("/settings?logo=deleted", status_code=303)
+    finally:
+        db.close()
