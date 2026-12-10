@@ -18,7 +18,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.7")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.8")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -817,5 +817,111 @@ def edit_lesson(request: Request, lesson_id: int, lesson_date: str = Form(...),
         lesson.notes = notes.strip() or None
         db.commit()
         return RedirectResponse(f"/lessons?edition_id={edition_id}", status_code=303)
+    finally:
+        db.close()
+
+
+# --- Registro presenze per lezione (v1.0.8) ---
+
+ATTENDANCE_STATUSES = {
+    "presente": "Presente",
+    "assente": "Assente",
+    "ritardo": "In ritardo",
+    "uscita_anticipata": "Uscita anticipata",
+}
+
+
+@app.get("/lessons/{lesson_id}/attendance", response_class=HTMLResponse)
+def lesson_attendance_page(request: Request, lesson_id: int):
+    db = SessionLocal()
+    try:
+        ctx = module_context(request, db, "Registro presenze")
+        if ctx is None:
+            return RedirectResponse("/login", status_code=303)
+        lesson = db.get(models.Lesson, lesson_id)
+        if not lesson:
+            raise HTTPException(status_code=404, detail="Lezione non trovata.")
+        edition = db.get(models.CourseEdition, lesson.edition_id)
+        course = db.get(models.Course, edition.course_id) if edition else None
+        enrollments = db.scalars(
+            select(models.Enrollment)
+            .where(models.Enrollment.edition_id == lesson.edition_id)
+            .order_by(models.Enrollment.id)
+        ).all()
+        active_enrollments = [e for e in enrollments if e.status not in {"ritirato", "escluso"}]
+        students = [e.student for e in active_enrollments if e.student]
+        existing = db.scalars(
+            select(models.Attendance).where(models.Attendance.lesson_id == lesson_id)
+        ).all()
+        attendance_map = {a.student_id: a for a in existing}
+        ctx.update({
+            "lesson": lesson, "edition": edition, "course": course,
+            "students": students, "attendance_map": attendance_map,
+            "attendance_statuses": ATTENDANCE_STATUSES
+        })
+        return templates.TemplateResponse("attendance.html", ctx)
+    finally:
+        db.close()
+
+
+@app.post("/lessons/{lesson_id}/attendance")
+def save_lesson_attendance(request: Request, lesson_id: int,
+                           student_ids: list[int] = Form([]),
+                           statuses: list[str] = Form([]),
+                           hours_attended: list[str] = Form([]),
+                           attendance_notes: list[str] = Form([]),
+                           csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        user = require_user(request, db)
+        if user.role == "lettura":
+            raise HTTPException(status_code=403, detail="Profilo in sola lettura")
+        lesson = db.get(models.Lesson, lesson_id)
+        if not lesson:
+            raise HTTPException(status_code=404, detail="Lezione non trovata.")
+        count = len(student_ids)
+        if not (len(statuses) == len(hours_attended) == len(attendance_notes) == count):
+            raise HTTPException(status_code=400, detail="Dati del registro incompleti. Ricarica la pagina e riprova.")
+        if len(set(student_ids)) != count:
+            raise HTTPException(status_code=400, detail="Sono presenti allievi duplicati nel registro.")
+        enrollments = db.scalars(
+            select(models.Enrollment).where(models.Enrollment.edition_id == lesson.edition_id)
+        ).all()
+        eligible_ids = {e.student_id for e in enrollments if e.status not in {"ritirato", "escluso"}}
+        if set(student_ids) != eligible_ids:
+            raise HTTPException(status_code=400, detail="L'elenco degli allievi iscritti è cambiato. Ricarica il registro.")
+        existing = {
+            a.student_id: a for a in db.scalars(
+                select(models.Attendance).where(models.Attendance.lesson_id == lesson_id)
+            ).all()
+        }
+        max_hours = float(lesson.planned_hours or 0)
+        for index, student_id in enumerate(student_ids):
+            status = statuses[index]
+            if status not in ATTENDANCE_STATUSES:
+                raise HTTPException(status_code=400, detail="Stato presenza non valido.")
+            try:
+                hours = float((hours_attended[index] or "0").replace(",", "."))
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Inserisci un numero valido di ore di presenza.")
+            if hours < 0 or hours > max_hours:
+                raise HTTPException(status_code=400, detail=f"Le ore di presenza devono essere comprese tra 0 e {max_hours:g}.")
+            if status == "assente":
+                hours = 0
+            elif status == "presente" and hours == 0:
+                hours = max_hours
+            record = existing.get(student_id)
+            if record is None:
+                record = models.Attendance(lesson_id=lesson_id, student_id=student_id)
+                db.add(record)
+            record.status = status
+            record.hours_attended = hours
+            record.notes = attendance_notes[index].strip() or None
+        db.commit()
+        return RedirectResponse(f"/lessons/{lesson_id}/attendance?saved=1", status_code=303)
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
