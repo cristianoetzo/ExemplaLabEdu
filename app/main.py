@@ -3,8 +3,12 @@ import secrets
 import hashlib
 import hmac
 from pathlib import Path
-from fastapi import FastAPI, Request, Form, HTTPException
-from fastapi.responses import HTMLResponse, RedirectResponse
+from datetime import datetime
+import sqlite3
+import tempfile
+from fastapi import FastAPI, Request, Form, HTTPException, UploadFile, File
+from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse
+from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
@@ -14,7 +18,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.3")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.5")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -512,3 +516,111 @@ def edit_teacher(request: Request, teacher_id: int, first_name: str = Form(...),
         raise HTTPException(status_code=400, detail="Codice fiscale già presente nell'anagrafica docenti")
     finally:
         db.close()
+
+
+# --- Impostazioni e backup database (v1.0.5) ---
+
+def database_file_path():
+    if engine.dialect.name != "sqlite":
+        raise HTTPException(status_code=400, detail="Export e import sono attualmente disponibili per database SQLite.")
+    db_path = engine.url.database
+    if not db_path:
+        raise HTTPException(status_code=500, detail="Percorso database non configurato.")
+    return Path(db_path)
+
+
+@app.get("/settings", response_class=HTMLResponse)
+def settings_page(request: Request):
+    db = SessionLocal()
+    try:
+        user = current_user(request, db)
+        if not user:
+            return RedirectResponse("/login", status_code=303)
+        if user.role != "admin":
+            raise HTTPException(status_code=403, detail="Accesso riservato all'amministratore")
+        return templates.TemplateResponse("settings.html", {
+            "request": request, "user": user, "csrf": csrf_token(request),
+            "version": APP_VERSION, "app_name": APP_NAME
+        })
+    finally:
+        db.close()
+
+
+@app.get("/settings/database/export")
+def export_database(request: Request):
+    db = SessionLocal()
+    try:
+        require_admin(request, db)
+        source_path = database_file_path()
+        if not source_path.exists():
+            raise HTTPException(status_code=404, detail="Database non trovato.")
+        fd, export_path = tempfile.mkstemp(prefix="exemplalabedu-export-", suffix=".db", dir=str(DATA_DIR))
+        os.close(fd)
+        try:
+            with sqlite3.connect(str(source_path)) as source, sqlite3.connect(export_path) as target:
+                source.backup(target)
+            filename = "exemplalabedu-backup-" + datetime.now().strftime("%Y%m%d-%H%M%S") + ".db"
+            return FileResponse(export_path, media_type="application/vnd.sqlite3", filename=filename,
+                                background=BackgroundTask(lambda: os.path.exists(export_path) and os.unlink(export_path)))
+        except Exception:
+            if os.path.exists(export_path):
+                os.unlink(export_path)
+            raise
+    finally:
+        db.close()
+
+
+@app.post("/settings/database/import")
+async def import_database(request: Request, csrf: str = Form(...), backup_file: UploadFile = File(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    candidate_path = None
+    try:
+        require_admin(request, db)
+        source_path = database_file_path()
+        filename = (backup_file.filename or "").lower()
+        if not filename.endswith((".db", ".sqlite", ".sqlite3")):
+            raise HTTPException(status_code=400, detail="Seleziona un file .db, .sqlite o .sqlite3.")
+        content = await backup_file.read(100 * 1024 * 1024 + 1)
+        if len(content) > 100 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Il backup supera il limite di 100 MB.")
+        if not content.startswith(b"SQLite format 3\x00"):
+            raise HTTPException(status_code=400, detail="Il file selezionato non è un database SQLite valido.")
+        fd, candidate_path = tempfile.mkstemp(prefix="exemplalabedu-import-", suffix=".db", dir=str(DATA_DIR))
+        os.close(fd)
+        with open(candidate_path, "wb") as target:
+            target.write(content)
+        check_db = sqlite3.connect(candidate_path)
+        try:
+            integrity = check_db.execute("PRAGMA integrity_check").fetchone()
+            tables = {row[0] for row in check_db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            required = {"users", "courses", "course_editions", "students", "teachers", "enrollments", "lessons", "attendance"}
+            if not integrity or integrity[0] != "ok" or not required.issubset(tables):
+                raise HTTPException(status_code=400, detail="Backup non valido o non compatibile con ExemplaLabEdu.")
+        finally:
+            check_db.close()
+        db.close()
+        engine.dispose()
+        source_path.parent.mkdir(parents=True, exist_ok=True)
+        backup_dir = DATA_DIR / "backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        safety_path = backup_dir / ("prima-del-ripristino-" + datetime.now().strftime("%Y%m%d-%H%M%S") + ".db")
+        if source_path.exists():
+            with sqlite3.connect(str(source_path)) as current_db, sqlite3.connect(str(safety_path)) as safety_db:
+                current_db.backup(safety_db)
+        for suffix in ("-wal", "-shm"):
+            sidecar = Path(str(source_path) + suffix)
+            if sidecar.exists():
+                sidecar.unlink()
+        os.replace(candidate_path, source_path)
+        candidate_path = None
+        return RedirectResponse("/settings?import=ok", status_code=303)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Importazione non riuscita: " + str(exc))
+    finally:
+        db.close()
+        await backup_file.close()
+        if candidate_path and os.path.exists(candidate_path):
+            os.unlink(candidate_path)
