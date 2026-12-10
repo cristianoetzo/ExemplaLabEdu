@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Docenti · ExemplaLabEdu</title><link rel="stylesheet" href="/static/style.css"></head>
 <body><div class="layout"><aside class="sidebar"><div class="brand"><img class="brand-logo" src="/branding/logo" alt="Logo aziendale" onload="this.nextElementSibling.style.display='none'" onerror="this.remove()"><span class="brand-mark">E</span><div><strong>Exempla Lab</strong><small>EDU · Gestionale</small></div></div>
-<div class="nav-label">GESTIONE</div><a href="/">▦ &nbsp; Dashboard</a><a href="/courses">▤ &nbsp; Corsi ed edizioni</a><a href="/students">♙ &nbsp; Allievi</a><a class="active" href="/teachers">♧ &nbsp; Docenti</a><a href="/lessons">▦ &nbsp; Calendario e lezioni</a>
+<div class="nav-label">GESTIONE</div><a href="/">▦ &nbsp; Dashboard</a><a href="/courses">▤ &nbsp; Corsi ed edizioni</a><a href="/students">♙ &nbsp; Allievi</a><a class="active" href="/teachers">♧ &nbsp; Docenti</a><a href="/lessons">▦ &nbsp; Calendario e lezioni</a><a href="/lessons">✓ &nbsp; Registro presenze</a>
 <div class="nav-bottom"><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="nav-logout">⇥ &nbsp; Esci</button></form><small>Versione {{ version }}</small></div></aside>
 <main class="content"><header><div><span class="eyebrow">ANAGRAFICHE</span><h1>Docenti</h1><p>Gestisci i profili dei formatori e le relative qualifiche.</p></div><div class="avatar">{{ user.full_name[:2]|upper }}</div></header>
 <section class="panel"><div class="panel-head"><div><h3>Nuovo docente</h3><p>Nome e cognome sono obbligatori.</p></div></div>
