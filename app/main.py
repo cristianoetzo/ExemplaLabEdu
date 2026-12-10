@@ -18,7 +18,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.8")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.9")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -924,5 +924,176 @@ def save_lesson_attendance(request: Request, lesson_id: int,
     except Exception:
         db.rollback()
         raise
+    finally:
+        db.close()
+
+
+# --- Archivio documentale (v1.0.9) ---
+
+DOCUMENT_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".csv"}
+DOCUMENT_MAX_BYTES = 15 * 1024 * 1024
+
+
+def validate_document_file(filename, content):
+    suffix = Path(filename or "").suffix.lower()
+    if suffix not in DOCUMENT_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Formato non supportato. Usa PDF, immagini, Office, TXT o CSV.")
+    if not content or len(content) > DOCUMENT_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Il documento deve avere dimensione massima di 15 MB.")
+    valid = True
+    if suffix == ".pdf":
+        valid = content.startswith(b"%PDF-")
+    elif suffix == ".png":
+        valid = content.startswith(bytes.fromhex("89504e470d0a1a0a"))
+    elif suffix in {".jpg", ".jpeg"}:
+        valid = content.startswith(bytes.fromhex("ffd8ff"))
+    elif suffix == ".webp":
+        valid = len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP"
+    elif suffix in {".doc", ".xls", ".ppt"}:
+        valid = content.startswith(bytes.fromhex("d0cf11e0a1b11ae1"))
+    elif suffix in {".docx", ".xlsx", ".pptx"}:
+        valid = content.startswith(b"PK\\x03\\x04")
+    elif suffix in {".txt", ".csv"}:
+        valid = b"\\x00" not in content[:4096]
+    if not valid:
+        raise HTTPException(status_code=400, detail="Il contenuto del file non corrisponde al formato dichiarato.")
+    return suffix
+
+
+def document_storage_path(stored_name):
+    if not stored_name or Path(stored_name).name != stored_name:
+        raise HTTPException(status_code=404, detail="File non trovato.")
+    root = (DATA_DIR / "documents").resolve()
+    target = (root / stored_name).resolve()
+    if target.parent != root:
+        raise HTTPException(status_code=404, detail="File non trovato.")
+    return target
+
+
+def document_related_options(db):
+    return {
+        "courses": db.scalars(select(models.Course).order_by(models.Course.title)).all(),
+        "editions": db.scalars(select(models.CourseEdition).order_by(models.CourseEdition.code)).all(),
+        "students": db.scalars(select(models.Student).order_by(models.Student.last_name, models.Student.first_name)).all(),
+        "teachers": db.scalars(select(models.Teacher).order_by(models.Teacher.last_name, models.Teacher.first_name)).all(),
+    }
+
+
+@app.get("/documents", response_class=HTMLResponse)
+def documents_page(request: Request, q: str = "", category: str = ""):
+    db = SessionLocal()
+    try:
+        ctx = module_context(request, db, "Documenti")
+        if ctx is None:
+            return RedirectResponse("/login", status_code=303)
+        stmt = select(models.Document).order_by(models.Document.id.desc())
+        if q.strip():
+            term = f"%{q.strip()}%"
+            stmt = stmt.where(models.Document.title.ilike(term) | models.Document.notes.ilike(term))
+        if category.strip():
+            stmt = stmt.where(models.Document.category == category.strip())
+        documents = db.scalars(stmt).all()
+        categories = db.scalars(select(models.Document.category).where(models.Document.category.is_not(None)).distinct().order_by(models.Document.category)).all()
+        ctx.update({
+            "documents": documents, "categories": categories, "q": q, "selected_category": category,
+            "related_options": document_related_options(db),
+            "saved": request.query_params.get("saved") == "1"
+        })
+        return templates.TemplateResponse("documents.html", ctx)
+    finally:
+        db.close()
+
+
+@app.post("/documents")
+async def upload_document(request: Request, title: str = Form(...), category: str = Form(...),
+                          related_type: str = Form(""), related_id: str = Form(""),
+                          expiry_date: str = Form(""), notes: str = Form(""),
+                          document_file: UploadFile = File(...), csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        user = require_user(request, db)
+        if user.role == "lettura":
+            raise HTTPException(status_code=403, detail="Profilo in sola lettura")
+        clean_title = title.strip()
+        clean_category = category.strip()
+        if not clean_title or not clean_category:
+            raise HTTPException(status_code=400, detail="Titolo e categoria sono obbligatori.")
+        allowed_relations = {
+            "corso": models.Course, "edizione": models.CourseEdition,
+            "allievo": models.Student, "docente": models.Teacher
+        }
+        relation_id = None
+        if related_type:
+            relation_model = allowed_relations.get(related_type)
+            if not relation_model:
+                raise HTTPException(status_code=400, detail="Collegamento non valido.")
+            try:
+                relation_id = int(related_id)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="Seleziona un elemento valido da collegare.")
+            if not db.get(relation_model, relation_id):
+                raise HTTPException(status_code=400, detail="L'elemento selezionato non esiste.")
+        elif related_id.strip():
+            raise HTTPException(status_code=400, detail="Seleziona prima il tipo di collegamento.")
+        expiry = parse_date(expiry_date)
+        content = await document_file.read(DOCUMENT_MAX_BYTES + 1)
+        suffix = validate_document_file(document_file.filename, content)
+        folder = DATA_DIR / "documents"
+        folder.mkdir(parents=True, exist_ok=True)
+        stored_name = secrets.token_hex(24) + suffix
+        target = document_storage_path(stored_name)
+        with open(target, "xb") as stream:
+            stream.write(content)
+        db.add(models.Document(
+            title=clean_title, category=clean_category, related_type=related_type or None,
+            related_id=relation_id, file_path=stored_name, expiry_date=expiry,
+            notes=notes.strip() or None
+        ))
+        db.commit()
+        return RedirectResponse("/documents?saved=1", status_code=303)
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+        await document_file.close()
+
+
+@app.get("/documents/{document_id}/download")
+def download_document(request: Request, document_id: int):
+    db = SessionLocal()
+    try:
+        require_user(request, db)
+        document = db.get(models.Document, document_id)
+        if not document or not document.file_path:
+            raise HTTPException(status_code=404, detail="Documento non trovato.")
+        path = document_storage_path(document.file_path)
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="File non disponibile sul server.")
+        suffix = path.suffix.lower()
+        safe_title = "".join(ch for ch in document.title if ch.isalnum() or ch in " -_").strip() or "documento"
+        return FileResponse(path, filename=safe_title[:100] + suffix, headers={"X-Content-Type-Options": "nosniff"})
+    finally:
+        db.close()
+
+
+@app.post("/documents/{document_id}/delete")
+def delete_document(request: Request, document_id: int, csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        user = require_user(request, db)
+        if user.role == "lettura":
+            raise HTTPException(status_code=403, detail="Profilo in sola lettura")
+        document = db.get(models.Document, document_id)
+        if not document:
+            raise HTTPException(status_code=404, detail="Documento non trovato.")
+        stored_path = document_storage_path(document.file_path) if document.file_path else None
+        db.delete(document)
+        db.commit()
+        if stored_path and stored_path.is_file():
+            stored_path.unlink()
+        return RedirectResponse("/documents", status_code=303)
     finally:
         db.close()
