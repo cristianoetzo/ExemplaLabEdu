@@ -84,6 +84,8 @@ class Enrollment(Base):
     student_id = Column(Integer, ForeignKey("students.id"), nullable=False)
     enrollment_date = Column(Date)
     status = Column(String(30), default="iscritto")
+    student = relationship("Student")
+    edition = relationship("CourseEdition")
 
 class Attendance(Base):
     __tablename__ = "attendance"

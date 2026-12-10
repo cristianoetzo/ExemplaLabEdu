@@ -1,233 +1,208 @@
-import os
-import secrets
-import hashlib
-import hmac
-from pathlib import Path
-from fastapi import FastAPI, Request, Form, HTTPException
-from fastapi.responses import HTMLResponse, RedirectResponse
-from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
-from starlette.middleware.sessions import SessionMiddleware
-from sqlalchemy import select, func
-from sqlalchemy.exc import IntegrityError
-from .database import Base, engine, SessionLocal
-from . import models
 
-APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.0")
-DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
-DATA_DIR.mkdir(parents=True, exist_ok=True)
-secret_file = DATA_DIR / "session.secret"
-if not secret_file.exists():
-    fd = os.open(secret_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as stream:
-        stream.write(secrets.token_urlsafe(48))
-SESSION_SECRET = secret_file.read_text().strip()
-Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title=APP_NAME, version=APP_VERSION)
-app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET, session_cookie="exemplalabedu_session",
-                   max_age=60 * 60 * 8, same_site="lax", https_only=os.getenv("COOKIE_SECURE", "0") == "1")
-app.mount("/static", StaticFiles(directory="app/static"), name="static")
-templates = Jinja2Templates(directory="app/templates")
-ROLES = {"admin": "Amministratore", "coordinatore": "Coordinatore", "segreteria": "Segreteria",
-         "docente": "Docente", "amministrazione": "Amministrazione", "lettura": "Sola lettura"}
+# --- Moduli operativi: corsi, edizioni, allievi e iscrizioni (v1.0.2) ---
+from datetime import date
 
-def hash_password(password: str) -> str:
-    salt = secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 310000)
-    return "pbkdf2_sha256$310000$" + salt.hex() + "$" + digest.hex()
 
-def verify_password(password: str, stored: str) -> bool:
-    try:
-        algorithm, rounds, salt_hex, digest_hex = stored.split("$")
-        if algorithm != "pbkdf2_sha256":
-            return False
-        digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt_hex), int(rounds))
-        return hmac.compare_digest(digest.hex(), digest_hex)
-    except (ValueError, TypeError):
-        return False
-
-def user_count(db):
-    return db.scalar(select(func.count()).select_from(models.User)) or 0
-
-def current_user(request: Request, db):
-    user_id = request.session.get("user_id")
-    if not user_id:
-        return None
-    user = db.get(models.User, user_id)
-    if not user or not user.is_active:
-        request.session.clear()
-        return None
-    return user
-
-def require_user(request: Request, db):
+def module_context(request, db, title, **extra):
     user = current_user(request, db)
     if not user:
-        raise HTTPException(status_code=401)
-    return user
+        return None
+    if user.role == "lettura" and request.method == "POST":
+        raise HTTPException(status_code=403, detail="Profilo in sola lettura")
+    return {"request": request, "user": user, "csrf": csrf_token(request),
+            "app_name": APP_NAME, "version": APP_VERSION, "page_title": title, **extra}
 
-def require_admin(request: Request, db):
-    user = require_user(request, db)
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="Accesso riservato all'amministratore")
-    return user
 
-def csrf_token(request: Request):
-    token = request.session.get("csrf")
-    if not token:
-        token = secrets.token_urlsafe(32)
-        request.session["csrf"] = token
-    return token
+def parse_date(value):
+    value = (value or "").strip()
+    return date.fromisoformat(value) if value else None
 
-def check_csrf(request: Request, submitted: str):
-    expected = request.session.get("csrf", "")
-    if not expected or not hmac.compare_digest(expected, submitted or ""):
-        raise HTTPException(status_code=403, detail="Sessione scaduta. Ricarica la pagina.")
 
-@app.get("/health")
-def health():
-    return {"status": "ok", "app": APP_NAME, "version": APP_VERSION}
-
-@app.get("/setup", response_class=HTMLResponse)
-def setup_page(request: Request):
+@app.get("/courses", response_class=HTMLResponse)
+def courses_page(request: Request, q: str = ""):
     db = SessionLocal()
     try:
-        if user_count(db):
-            return RedirectResponse("/login", status_code=303)
-        return templates.TemplateResponse("setup.html", {"request": request, "csrf": csrf_token(request), "error": None})
-    finally:
-        db.close()
+        ctx = module_context(request, db, "Corsi ed edizioni")
+        if ctx is None: return RedirectResponse("/login", status_code=303)
+        stmt = select(models.Course).order_by(models.Course.title)
+        if q.strip(): stmt = stmt.where(models.Course.title.ilike(f"%{q.strip()}%") | models.Course.code.ilike(f"%{q.strip()}%"))
+        courses = db.scalars(stmt).all()
+        editions = {c.id: db.scalars(select(models.CourseEdition).where(models.CourseEdition.course_id == c.id).order_by(models.CourseEdition.start_date.desc())).all() for c in courses}
+        ctx.update({"courses": courses, "editions": editions, "q": q})
+        return templates.TemplateResponse("courses.html", ctx)
+    finally: db.close()
 
-@app.post("/setup")
-def setup_admin(request: Request, full_name: str = Form(...), username: str = Form(...),
-                email: str = Form(""), password: str = Form(...), confirm_password: str = Form(...),
-                csrf: str = Form(...)):
-    check_csrf(request, csrf)
-    if len(password) < 12:
-        raise HTTPException(status_code=400, detail="La password deve contenere almeno 12 caratteri.")
-    if password != confirm_password:
-        raise HTTPException(status_code=400, detail="Le password non coincidono.")
-    db = SessionLocal()
+
+@app.post("/courses")
+def create_course(request: Request, code: str = Form(...), title: str = Form(...), category: str = Form(""),
+                  funding_type: str = Form(""), total_hours: str = Form("0"), status: str = Form("bozza"),
+                  description: str = Form(""), csrf: str = Form(...)):
+    check_csrf(request, csrf); db = SessionLocal()
     try:
-        if user_count(db):
-            return RedirectResponse("/login", status_code=303)
-        user = models.User(username=username.strip().lower(), full_name=full_name.strip(),
-                           email=email.strip().lower() or None, password_hash=hash_password(password),
-                           role="admin", is_active=True)
-        db.add(user)
+        user = require_user(request, db)
+        if user.role == "lettura": raise HTTPException(status_code=403)
+        if status not in {"bozza", "attivo", "concluso", "sospeso"}: raise HTTPException(400, "Stato corso non valido")
+        db.add(models.Course(code=code.strip().upper(), title=title.strip(), category=category.strip() or None,
+            funding_type=funding_type.strip() or None, total_hours=float(total_hours or 0), status=status, description=description.strip() or None))
         db.commit()
-        request.session.clear()
-        request.session["user_id"] = user.id
-        return RedirectResponse("/", status_code=303)
+        return RedirectResponse("/courses", status_code=303)
     except IntegrityError:
-        db.rollback()
-        raise HTTPException(status_code=400, detail="Nome utente o email già utilizzati.")
-    finally:
-        db.close()
+        db.rollback(); raise HTTPException(400, "Codice corso già utilizzato")
+    finally: db.close()
 
-@app.get("/login", response_class=HTMLResponse)
-def login_page(request: Request, error: str = ""):
-    db = SessionLocal()
+
+@app.post("/courses/{course_id}/edit")
+def edit_course(request: Request, course_id: int, code: str = Form(...), title: str = Form(...), category: str = Form(""),
+                funding_type: str = Form(""), total_hours: str = Form("0"), status: str = Form("bozza"),
+                description: str = Form(""), csrf: str = Form(...)):
+    check_csrf(request, csrf); db = SessionLocal()
     try:
-        if not user_count(db):
-            return RedirectResponse("/setup", status_code=303)
-        if current_user(request, db):
-            return RedirectResponse("/", status_code=303)
-        return templates.TemplateResponse("login.html", {"request": request, "csrf": csrf_token(request), "error": error})
-    finally:
-        db.close()
-
-@app.post("/login")
-def login(request: Request, username: str = Form(...), password: str = Form(...), csrf: str = Form(...)):
-    check_csrf(request, csrf)
-    db = SessionLocal()
-    try:
-        user = db.scalar(select(models.User).where(models.User.username == username.strip().lower()))
-        if not user or not user.is_active or not verify_password(password, user.password_hash):
-            return RedirectResponse("/login?error=Credenziali%20non%20valide", status_code=303)
-        request.session.clear()
-        request.session["user_id"] = user.id
-        request.session["csrf"] = secrets.token_urlsafe(32)
-        return RedirectResponse("/", status_code=303)
-    finally:
-        db.close()
-
-@app.post("/logout")
-def logout(request: Request, csrf: str = Form(...)):
-    check_csrf(request, csrf)
-    request.session.clear()
-    return RedirectResponse("/login", status_code=303)
-
-@app.get("/", response_class=HTMLResponse)
-def dashboard(request: Request):
-    db = SessionLocal()
-    try:
-        user = current_user(request, db)
-        if not user:
-            return RedirectResponse("/setup" if not user_count(db) else "/login", status_code=303)
-        stats = {
-            "courses": db.scalar(select(func.count()).select_from(models.Course)) or 0,
-            "students": db.scalar(select(func.count()).select_from(models.Student)) or 0,
-            "teachers": db.scalar(select(func.count()).select_from(models.Teacher)) or 0,
-            "editions": db.scalar(select(func.count()).select_from(models.CourseEdition)) or 0,
-        }
-        return templates.TemplateResponse("dashboard.html", {
-            "request": request, "app_name": APP_NAME, "version": APP_VERSION, "stats": stats,
-            "user": user, "csrf": csrf_token(request)
-        })
-    finally:
-        db.close()
-
-@app.get("/admin/users", response_class=HTMLResponse)
-def users_page(request: Request):
-    db = SessionLocal()
-    try:
-        admin = current_user(request, db)
-        if not admin:
-            return RedirectResponse("/login", status_code=303)
-        if admin.role != "admin":
-            raise HTTPException(status_code=403)
-        users = db.scalars(select(models.User).order_by(models.User.full_name)).all()
-        return templates.TemplateResponse("users.html", {"request": request, "user": admin, "users": users,
-            "roles": ROLES, "csrf": csrf_token(request), "error": ""})
-    finally:
-        db.close()
-
-@app.post("/admin/users")
-def create_user(request: Request, full_name: str = Form(...), username: str = Form(...),
-                email: str = Form(""), role: str = Form(...), password: str = Form(...), csrf: str = Form(...)):
-    check_csrf(request, csrf)
-    db = SessionLocal()
-    try:
-        require_admin(request, db)
-        if role not in ROLES or role == "admin":
-            raise HTTPException(status_code=400, detail="Ruolo non valido.")
-        if len(password) < 12:
-            raise HTTPException(status_code=400, detail="La password deve contenere almeno 12 caratteri.")
-        db.add(models.User(username=username.strip().lower(), full_name=full_name.strip(),
-            email=email.strip().lower() or None, password_hash=hash_password(password), role=role, is_active=True))
-        db.commit()
-        return RedirectResponse("/admin/users", status_code=303)
+        user = require_user(request, db)
+        if user.role == "lettura": raise HTTPException(status_code=403)
+        obj = db.get(models.Course, course_id)
+        if not obj: raise HTTPException(404)
+        if status not in {"bozza", "attivo", "concluso", "sospeso"}: raise HTTPException(400)
+        obj.code=code.strip().upper(); obj.title=title.strip(); obj.category=category.strip() or None
+        obj.funding_type=funding_type.strip() or None; obj.total_hours=float(total_hours or 0); obj.status=status; obj.description=description.strip() or None
+        db.commit(); return RedirectResponse("/courses", status_code=303)
     except IntegrityError:
-        db.rollback()
-        raise HTTPException(status_code=400, detail="Nome utente o email già utilizzati.")
-    finally:
-        db.close()
+        db.rollback(); raise HTTPException(400, "Codice corso già utilizzato")
+    finally: db.close()
 
-@app.post("/admin/users/{user_id}/toggle")
-def toggle_user(request: Request, user_id: int, csrf: str = Form(...)):
-    check_csrf(request, csrf)
-    db = SessionLocal()
+
+@app.post("/courses/{course_id}/editions")
+def create_edition(request: Request, course_id: int, code: str = Form(...), name: str = Form(""),
+                    start_date: str = Form(""), end_date: str = Form(""), location: str = Form(""),
+                    planned_hours: str = Form("0"), status: str = Form("programmata"), csrf: str = Form(...)):
+    check_csrf(request, csrf); db=SessionLocal()
     try:
-        admin = require_admin(request, db)
-        target = db.get(models.User, user_id)
-        if not target:
-            raise HTTPException(status_code=404)
-        if target.id == admin.id:
-            raise HTTPException(status_code=400, detail="Non puoi disattivare il tuo account.")
-        target.is_active = not target.is_active
-        db.commit()
-        return RedirectResponse("/admin/users", status_code=303)
-    finally:
-        db.close()
+        user=require_user(request, db)
+        if user.role == "lettura": raise HTTPException(403)
+        course=db.get(models.Course, course_id)
+        if not course: raise HTTPException(404)
+        start=parse_date(start_date); end=parse_date(end_date)
+        if start and end and end < start: raise HTTPException(400, "La data di fine precede quella di inizio")
+        if status not in {"programmata", "attiva", "conclusa", "sospesa"}: raise HTTPException(400)
+        db.add(models.CourseEdition(course_id=course_id, code=code.strip().upper(), name=name.strip() or None,
+            start_date=start, end_date=end, location=location.strip() or None, planned_hours=float(planned_hours or 0), status=status))
+        db.commit(); return RedirectResponse("/courses", status_code=303)
+    except IntegrityError:
+        db.rollback(); raise HTTPException(400, "Codice edizione già utilizzato")
+    finally: db.close()
+
+
+@app.post("/editions/{edition_id}/edit")
+def edit_edition(request: Request, edition_id: int, code: str = Form(...), name: str = Form(""),
+                 start_date: str = Form(""), end_date: str = Form(""), location: str = Form(""),
+                 planned_hours: str = Form("0"), status: str = Form("programmata"), csrf: str = Form(...)):
+    check_csrf(request, csrf); db=SessionLocal()
+    try:
+        user=require_user(request, db)
+        if user.role == "lettura": raise HTTPException(403)
+        obj=db.get(models.CourseEdition, edition_id)
+        if not obj: raise HTTPException(404)
+        start=parse_date(start_date); end=parse_date(end_date)
+        if start and end and end < start: raise HTTPException(400, "La data di fine precede quella di inizio")
+        if status not in {"programmata", "attiva", "conclusa", "sospesa"}: raise HTTPException(400)
+        obj.code=code.strip().upper(); obj.name=name.strip() or None; obj.start_date=start; obj.end_date=end
+        obj.location=location.strip() or None; obj.planned_hours=float(planned_hours or 0); obj.status=status
+        db.commit(); return RedirectResponse("/courses", status_code=303)
+    except IntegrityError:
+        db.rollback(); raise HTTPException(400, "Codice edizione già utilizzato")
+    finally: db.close()
+
+
+@app.get("/students", response_class=HTMLResponse)
+def students_page(request: Request, q: str = ""):
+    db=SessionLocal()
+    try:
+        ctx=module_context(request, db, "Allievi")
+        if ctx is None: return RedirectResponse("/login", status_code=303)
+        stmt=select(models.Student).order_by(models.Student.last_name, models.Student.first_name)
+        if q.strip():
+            term=f"%{q.strip()}%"
+            stmt=stmt.where(models.Student.first_name.ilike(term) | models.Student.last_name.ilike(term) | models.Student.tax_code.ilike(term))
+        students=db.scalars(stmt).all()
+        ctx.update({"students":students,"q":q})
+        return templates.TemplateResponse("students.html", ctx)
+    finally: db.close()
+
+
+@app.post("/students")
+def create_student(request: Request, first_name: str = Form(...), last_name: str = Form(...), tax_code: str = Form(""),
+                   email: str = Form(""), phone: str = Form(""), birth_date: str = Form(""), notes: str = Form(""), csrf: str = Form(...)):
+    check_csrf(request, csrf); db=SessionLocal()
+    try:
+        user=require_user(request, db)
+        if user.role == "lettura": raise HTTPException(403)
+        db.add(models.Student(first_name=first_name.strip(), last_name=last_name.strip(), tax_code=tax_code.strip().upper() or None,
+            email=email.strip() or None, phone=phone.strip() or None, birth_date=parse_date(birth_date), notes=notes.strip() or None))
+        db.commit(); return RedirectResponse("/students", status_code=303)
+    except IntegrityError:
+        db.rollback(); raise HTTPException(400, "Codice fiscale già presente in anagrafica")
+    finally: db.close()
+
+
+@app.post("/students/{student_id}/edit")
+def edit_student(request: Request, student_id: int, first_name: str = Form(...), last_name: str = Form(...), tax_code: str = Form(""),
+                 email: str = Form(""), phone: str = Form(""), birth_date: str = Form(""), notes: str = Form(""), csrf: str = Form(...)):
+    check_csrf(request, csrf); db=SessionLocal()
+    try:
+        user=require_user(request, db)
+        if user.role == "lettura": raise HTTPException(403)
+        obj=db.get(models.Student, student_id)
+        if not obj: raise HTTPException(404)
+        obj.first_name=first_name.strip(); obj.last_name=last_name.strip(); obj.tax_code=tax_code.strip().upper() or None
+        obj.email=email.strip() or None; obj.phone=phone.strip() or None; obj.birth_date=parse_date(birth_date); obj.notes=notes.strip() or None
+        db.commit(); return RedirectResponse("/students", status_code=303)
+    except IntegrityError:
+        db.rollback(); raise HTTPException(400, "Codice fiscale già presente in anagrafica")
+    finally: db.close()
+
+
+@app.get("/editions/{edition_id}/enrollments", response_class=HTMLResponse)
+def enrollments_page(request: Request, edition_id: int):
+    db=SessionLocal()
+    try:
+        ctx=module_context(request, db, "Iscritti all'edizione")
+        if ctx is None: return RedirectResponse("/login", status_code=303)
+        edition=db.get(models.CourseEdition, edition_id)
+        if not edition: raise HTTPException(404)
+        course=db.get(models.Course, edition.course_id)
+        enrollments=db.scalars(select(models.Enrollment).where(models.Enrollment.edition_id==edition_id).order_by(models.Enrollment.enrollment_date.desc())).all()
+        enrolled_ids={e.student_id for e in enrollments}
+        students=db.scalars(select(models.Student).order_by(models.Student.last_name, models.Student.first_name)).all()
+        ctx.update({"edition":edition,"course":course,"enrollments":enrollments,"students":[s for s in students if s.id not in enrolled_ids]})
+        return templates.TemplateResponse("enrollments.html", ctx)
+    finally: db.close()
+
+
+@app.post("/editions/{edition_id}/enrollments")
+def create_enrollment(request: Request, edition_id: int, student_id: int = Form(...), enrollment_date: str = Form(""),
+                      status: str = Form("iscritto"), csrf: str = Form(...)):
+    check_csrf(request, csrf); db=SessionLocal()
+    try:
+        user=require_user(request, db)
+        if user.role == "lettura": raise HTTPException(403)
+        if not db.get(models.CourseEdition, edition_id) or not db.get(models.Student, student_id): raise HTTPException(404)
+        if status not in {"iscritto", "ammesso", "ritirato", "completato", "escluso"}: raise HTTPException(400)
+        existing=db.scalar(select(models.Enrollment).where(models.Enrollment.edition_id==edition_id, models.Enrollment.student_id==student_id))
+        if existing: raise HTTPException(400, "Allievo già iscritto a questa edizione")
+        db.add(models.Enrollment(edition_id=edition_id, student_id=student_id, enrollment_date=parse_date(enrollment_date), status=status))
+        db.commit(); return RedirectResponse(f"/editions/{edition_id}/enrollments", status_code=303)
+    finally: db.close()
+
+
+@app.post("/enrollments/{enrollment_id}/status")
+def update_enrollment_status(request: Request, enrollment_id: int, status: str = Form(...), csrf: str = Form(...)):
+    check_csrf(request, csrf); db=SessionLocal()
+    try:
+        user=require_user(request, db)
+        if user.role == "lettura": raise HTTPException(403)
+        obj=db.get(models.Enrollment, enrollment_id)
+        if not obj: raise HTTPException(404)
+        if status not in {"iscritto", "ammesso", "ritirato", "completato", "escluso"}: raise HTTPException(400)
+        edition_id=obj.edition_id; obj.status=status; db.commit()
+        return RedirectResponse(f"/editions/{edition_id}/enrollments", status_code=303)
+    finally: db.close()
