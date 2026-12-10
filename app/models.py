@@ -1,0 +1,107 @@
+from sqlalchemy import Column, Integer, String, Date, DateTime, ForeignKey, Text, Boolean, Numeric
+from sqlalchemy.orm import relationship
+from sqlalchemy.sql import func
+from .database import Base
+
+class Course(Base):
+    __tablename__ = "courses"
+    id = Column(Integer, primary_key=True)
+    code = Column(String(40), unique=True, nullable=False, index=True)
+    title = Column(String(200), nullable=False, index=True)
+    category = Column(String(120))
+    funding_type = Column(String(120))
+    total_hours = Column(Numeric(8, 2), default=0)
+    status = Column(String(30), default="bozza", nullable=False)
+    description = Column(Text)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    editions = relationship("CourseEdition", back_populates="course", cascade="all, delete-orphan")
+
+class CourseEdition(Base):
+    __tablename__ = "course_editions"
+    id = Column(Integer, primary_key=True)
+    course_id = Column(Integer, ForeignKey("courses.id"), nullable=False)
+    code = Column(String(50), unique=True, nullable=False)
+    name = Column(String(200))
+    start_date = Column(Date)
+    end_date = Column(Date)
+    location = Column(String(200))
+    planned_hours = Column(Numeric(8, 2), default=0)
+    status = Column(String(30), default="programmata")
+    course = relationship("Course", back_populates="editions")
+    lessons = relationship("Lesson", back_populates="edition", cascade="all, delete-orphan")
+
+class Student(Base):
+    __tablename__ = "students"
+    id = Column(Integer, primary_key=True)
+    first_name = Column(String(100), nullable=False)
+    last_name = Column(String(100), nullable=False, index=True)
+    tax_code = Column(String(16), unique=True, index=True)
+    email = Column(String(200))
+    phone = Column(String(40))
+    birth_date = Column(Date)
+    notes = Column(Text)
+
+class Teacher(Base):
+    __tablename__ = "teachers"
+    id = Column(Integer, primary_key=True)
+    first_name = Column(String(100), nullable=False)
+    last_name = Column(String(100), nullable=False, index=True)
+    tax_code = Column(String(16), unique=True, index=True)
+    email = Column(String(200))
+    phone = Column(String(40))
+    qualifications = Column(Text)
+    notes = Column(Text)
+
+class Lesson(Base):
+    __tablename__ = "lessons"
+    id = Column(Integer, primary_key=True)
+    edition_id = Column(Integer, ForeignKey("course_editions.id"), nullable=False)
+    lesson_date = Column(Date, nullable=False, index=True)
+    start_time = Column(String(5))
+    end_time = Column(String(5))
+    subject = Column(String(250))
+    classroom = Column(String(150))
+    teacher_id = Column(Integer, ForeignKey("teachers.id"))
+    planned_hours = Column(Numeric(6, 2), default=0)
+    notes = Column(Text)
+    edition = relationship("CourseEdition", back_populates="lessons")
+
+class Enrollment(Base):
+    __tablename__ = "enrollments"
+    id = Column(Integer, primary_key=True)
+    edition_id = Column(Integer, ForeignKey("course_editions.id"), nullable=False)
+    student_id = Column(Integer, ForeignKey("students.id"), nullable=False)
+    enrollment_date = Column(Date)
+    status = Column(String(30), default="iscritto")
+    __table_args__ = ()
+
+class Attendance(Base):
+    __tablename__ = "attendance"
+    id = Column(Integer, primary_key=True)
+    lesson_id = Column(Integer, ForeignKey("lessons.id"), nullable=False)
+    student_id = Column(Integer, ForeignKey("students.id"), nullable=False)
+    status = Column(String(20), default="presente")
+    hours_attended = Column(Numeric(6, 2), default=0)
+    notes = Column(Text)
+
+class Document(Base):
+    __tablename__ = "documents"
+    id = Column(Integer, primary_key=True)
+    title = Column(String(200), nullable=False)
+    category = Column(String(100))
+    related_type = Column(String(40))
+    related_id = Column(Integer)
+    file_path = Column(String(500))
+    expiry_date = Column(Date)
+    notes = Column(Text)
+
+class Expense(Base):
+    __tablename__ = "expenses"
+    id = Column(Integer, primary_key=True)
+    edition_id = Column(Integer, ForeignKey("course_editions.id"))
+    description = Column(String(250), nullable=False)
+    category = Column(String(100))
+    amount = Column(Numeric(12, 2), nullable=False, default=0)
+    expense_date = Column(Date)
+    supplier = Column(String(200))
+    notes = Column(Text)
