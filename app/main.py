@@ -18,7 +18,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.6")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.7")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -693,5 +693,129 @@ def delete_company_logo(request: Request, csrf: str = Form(...)):
         if path and path.exists():
             path.unlink()
         return RedirectResponse("/settings?logo=deleted", status_code=303)
+    finally:
+        db.close()
+
+
+# --- Calendario e gestione lezioni (v1.0.7) ---
+
+def validate_lesson_times(start_time, end_time):
+    from datetime import datetime as _datetime
+    start_time = (start_time or "").strip()
+    end_time = (end_time or "").strip()
+    try:
+        start = _datetime.strptime(start_time, "%H:%M")
+        end = _datetime.strptime(end_time, "%H:%M")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Inserisci orari validi nel formato HH:MM.")
+    if end <= start:
+        raise HTTPException(status_code=400, detail="L'orario di fine deve essere successivo all'orario di inizio.")
+    return start, end
+
+
+def lesson_hours(start, end):
+    return round((end - start).total_seconds() / 3600, 2)
+
+
+@app.get("/lessons", response_class=HTMLResponse)
+def lessons_page(request: Request, edition_id: int = 0):
+    db = SessionLocal()
+    try:
+        ctx = module_context(request, db, "Calendario e lezioni")
+        if ctx is None:
+            return RedirectResponse("/login", status_code=303)
+        editions = db.scalars(
+            select(models.CourseEdition).order_by(models.CourseEdition.start_date, models.CourseEdition.code)
+        ).all()
+        teachers = db.scalars(
+            select(models.Teacher).order_by(models.Teacher.last_name, models.Teacher.first_name)
+        ).all()
+        stmt = select(models.Lesson).order_by(models.Lesson.lesson_date, models.Lesson.start_time)
+        if edition_id:
+            stmt = stmt.where(models.Lesson.edition_id == edition_id)
+        lessons = db.scalars(stmt).all()
+        edition_map = {e.id: e for e in editions}
+        course_map = {c.id: c for c in db.scalars(select(models.Course)).all()}
+        teacher_map = {t.id: t for t in teachers}
+        ctx.update({
+            "editions": editions, "teachers": teachers, "lessons": lessons,
+            "edition_map": edition_map, "course_map": course_map,
+            "teacher_map": teacher_map, "selected_edition_id": edition_id
+        })
+        return templates.TemplateResponse("lessons.html", ctx)
+    finally:
+        db.close()
+
+
+@app.post("/lessons")
+def create_lesson(request: Request, edition_id: int = Form(...), lesson_date: str = Form(...),
+                  start_time: str = Form(...), end_time: str = Form(...), subject: str = Form(""),
+                  classroom: str = Form(""), teacher_id: str = Form(""),
+                  planned_hours: str = Form(""), notes: str = Form(""), csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        user = require_user(request, db)
+        if user.role == "lettura":
+            raise HTTPException(status_code=403, detail="Profilo in sola lettura")
+        if not db.get(models.CourseEdition, edition_id):
+            raise HTTPException(status_code=404, detail="Edizione non trovata.")
+        start, end = validate_lesson_times(start_time, end_time)
+        parsed_date = parse_date(lesson_date)
+        if not parsed_date:
+            raise HTTPException(status_code=400, detail="La data della lezione è obbligatoria.")
+        selected_teacher = int(teacher_id) if teacher_id.strip() else None
+        if selected_teacher and not db.get(models.Teacher, selected_teacher):
+            raise HTTPException(status_code=400, detail="Docente selezionato non valido.")
+        hours = float(planned_hours) if planned_hours.strip() else lesson_hours(start, end)
+        if hours <= 0 or hours > 24:
+            raise HTTPException(status_code=400, detail="Le ore previste devono essere maggiori di zero e non superiori a 24.")
+        db.add(models.Lesson(
+            edition_id=edition_id, lesson_date=parsed_date, start_time=start_time.strip(),
+            end_time=end_time.strip(), subject=subject.strip() or None,
+            classroom=classroom.strip() or None, teacher_id=selected_teacher,
+            planned_hours=hours, notes=notes.strip() or None
+        ))
+        db.commit()
+        return RedirectResponse(f"/lessons?edition_id={edition_id}", status_code=303)
+    finally:
+        db.close()
+
+
+@app.post("/lessons/{lesson_id}/edit")
+def edit_lesson(request: Request, lesson_id: int, lesson_date: str = Form(...),
+                start_time: str = Form(...), end_time: str = Form(...), subject: str = Form(""),
+                classroom: str = Form(""), teacher_id: str = Form(""),
+                planned_hours: str = Form(""), notes: str = Form(""), csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        user = require_user(request, db)
+        if user.role == "lettura":
+            raise HTTPException(status_code=403, detail="Profilo in sola lettura")
+        lesson = db.get(models.Lesson, lesson_id)
+        if not lesson:
+            raise HTTPException(status_code=404)
+        start, end = validate_lesson_times(start_time, end_time)
+        parsed_date = parse_date(lesson_date)
+        if not parsed_date:
+            raise HTTPException(status_code=400, detail="La data della lezione è obbligatoria.")
+        selected_teacher = int(teacher_id) if teacher_id.strip() else None
+        if selected_teacher and not db.get(models.Teacher, selected_teacher):
+            raise HTTPException(status_code=400, detail="Docente selezionato non valido.")
+        hours = float(planned_hours) if planned_hours.strip() else lesson_hours(start, end)
+        if hours <= 0 or hours > 24:
+            raise HTTPException(status_code=400, detail="Le ore previste devono essere maggiori di zero e non superiori a 24.")
+        edition_id = lesson.edition_id
+        lesson.lesson_date = parsed_date
+        lesson.start_time = start_time.strip()
+        lesson.end_time = end_time.strip()
+        lesson.subject = subject.strip() or None
+        lesson.classroom = classroom.strip() or None
+        lesson.teacher_id = selected_teacher
+        lesson.planned_hours = hours
+        lesson.notes = notes.strip() or None
+        db.commit()
+        return RedirectResponse(f"/lessons?edition_id={edition_id}", status_code=303)
     finally:
         db.close()
