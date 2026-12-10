@@ -2,7 +2,7 @@
 <html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Registro presenze · ExemplaLabEdu</title><link rel="stylesheet" href="/static/style.css"></head>
 <body><div class="layout">
 <aside class="sidebar"><div class="brand"><img class="brand-logo" src="/branding/logo" alt="Logo aziendale" onload="this.nextElementSibling.style.display='none'" onerror="this.remove()"><span class="brand-mark">E</span><div><strong>Exempla Lab</strong><small>EDU · Gestionale</small></div></div>
-<div class="nav-label">GESTIONE</div><a href="/">▦ &nbsp; Dashboard</a><a href="/courses">▤ &nbsp; Corsi ed edizioni</a><a href="/students">♙ &nbsp; Allievi</a><a href="/teachers">♧ &nbsp; Docenti</a><a href="/lessons">▦ &nbsp; Calendario e lezioni</a>
+<div class="nav-label">GESTIONE</div><a href="/">▦ &nbsp; Dashboard</a><a href="/courses">▤ &nbsp; Corsi ed edizioni</a><a href="/students">♙ &nbsp; Allievi</a><a href="/teachers">♧ &nbsp; Docenti</a><a href="/lessons">▦ &nbsp; Calendario e lezioni</a><a href="/lessons">✓ &nbsp; Registro presenze</a><a href="/documents">▣ &nbsp; Documenti</a><a href="/exams">◇ &nbsp; Esami</a>
 <div class="nav-bottom"><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="nav-logout">⇥ &nbsp; Esci</button></form><small>Versione {{ version }}</small></div></aside>
 <main class="content">
 <header><div><span class="eyebrow">DIDATTICA</span><h1>Registro presenze</h1><p>{{ course.title if course else 'Corso' }} · Edizione {{ edition.code }} · {{ lesson.lesson_date.strftime('%d/%m/%Y') }}</p></div><a class="text-link" href="/lessons?edition_id={{ edition.id }}">← Torna al calendario</a></header>
