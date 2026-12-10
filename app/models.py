@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Date, DateTime, ForeignKey, Text, Numeric, Boolean
+from sqlalchemy import Column, Integer, String, Date, DateTime, ForeignKey, Text, Numeric, Boolean, UniqueConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from .database import Base
@@ -117,3 +117,30 @@ class Expense(Base):
     expense_date = Column(Date)
     supplier = Column(String(200))
     notes = Column(Text)
+
+
+class ExamSession(Base):
+    __tablename__ = "exam_sessions"
+    id = Column(Integer, primary_key=True)
+    edition_id = Column(Integer, ForeignKey("course_editions.id"), nullable=False, index=True)
+    exam_date = Column(Date, nullable=False, index=True)
+    exam_type = Column(String(120), nullable=False, default="Esame finale")
+    location = Column(String(200))
+    commission = Column(Text)
+    status = Column(String(30), nullable=False, default="programmato")
+    notes = Column(Text)
+    edition = relationship("CourseEdition")
+    candidates = relationship("ExamCandidate", back_populates="session", cascade="all, delete-orphan")
+
+
+class ExamCandidate(Base):
+    __tablename__ = "exam_candidates"
+    __table_args__ = (UniqueConstraint("exam_session_id", "student_id", name="uq_exam_candidate_session_student"),)
+    id = Column(Integer, primary_key=True)
+    exam_session_id = Column(Integer, ForeignKey("exam_sessions.id"), nullable=False, index=True)
+    student_id = Column(Integer, ForeignKey("students.id"), nullable=False, index=True)
+    outcome = Column(String(30), nullable=False, default="da_valutare")
+    grade = Column(String(40))
+    notes = Column(Text)
+    session = relationship("ExamSession", back_populates="candidates")
+    student = relationship("Student")
