@@ -856,6 +856,7 @@ def lesson_attendance_page(request: Request, lesson_id: int):
         attendance_map = {a.student_id: a for a in existing}
         ctx.update({
             "lesson": lesson, "edition": edition, "course": course,
+            "teacher": db.get(models.Teacher, lesson.teacher_id) if lesson.teacher_id else None,
             "students": students, "attendance_map": attendance_map,
             "attendance_statuses": ATTENDANCE_STATUSES
         })
