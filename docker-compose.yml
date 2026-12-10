@@ -1,0 +1,13 @@
+services:
+  web:
+    build: .
+    container_name: exemplalabedu
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      APP_NAME: "ExemplaLabEdu"
+      APP_VERSION: "1.0.0"
+      DATABASE_URL: "sqlite:////app/data/exemplalabedu.db"
+    volumes:
+      - ./data:/app/data
