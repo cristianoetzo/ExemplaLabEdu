@@ -440,3 +440,75 @@ def update_enrollment_status(request: Request, enrollment_id: int, status: str =
         return RedirectResponse(f"/editions/{edition_id}/enrollments", status_code=303)
     finally: db.close()
 
+
+
+# --- Modulo anagrafica docenti (v1.0.4) ---
+
+@app.get("/teachers", response_class=HTMLResponse)
+def teachers_page(request: Request, q: str = ""):
+    db = SessionLocal()
+    try:
+        ctx = module_context(request, db, "Docenti")
+        if ctx is None:
+            return RedirectResponse("/login", status_code=303)
+        stmt = select(models.Teacher).order_by(models.Teacher.last_name, models.Teacher.first_name)
+        if q.strip():
+            term = f"%{q.strip()}%"
+            stmt = stmt.where(models.Teacher.first_name.ilike(term) | models.Teacher.last_name.ilike(term) | models.Teacher.tax_code.ilike(term))
+        teachers = db.scalars(stmt).all()
+        ctx.update({"teachers": teachers, "q": q})
+        return templates.TemplateResponse("teachers.html", ctx)
+    finally:
+        db.close()
+
+
+@app.post("/teachers")
+def create_teacher(request: Request, first_name: str = Form(...), last_name: str = Form(...),
+                   tax_code: str = Form(""), email: str = Form(""), phone: str = Form(""),
+                   qualifications: str = Form(""), notes: str = Form(""), csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        user = require_user(request, db)
+        if user.role == "lettura":
+            raise HTTPException(status_code=403, detail="Profilo in sola lettura")
+        db.add(models.Teacher(first_name=first_name.strip(), last_name=last_name.strip(),
+            tax_code=tax_code.strip().upper() or None, email=email.strip() or None,
+            phone=phone.strip() or None, qualifications=qualifications.strip() or None,
+            notes=notes.strip() or None))
+        db.commit()
+        return RedirectResponse("/teachers", status_code=303)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Codice fiscale già presente nell'anagrafica docenti")
+    finally:
+        db.close()
+
+
+@app.post("/teachers/{teacher_id}/edit")
+def edit_teacher(request: Request, teacher_id: int, first_name: str = Form(...), last_name: str = Form(...),
+                 tax_code: str = Form(""), email: str = Form(""), phone: str = Form(""),
+                 qualifications: str = Form(""), notes: str = Form(""), csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        user = require_user(request, db)
+        if user.role == "lettura":
+            raise HTTPException(status_code=403, detail="Profilo in sola lettura")
+        teacher = db.get(models.Teacher, teacher_id)
+        if not teacher:
+            raise HTTPException(status_code=404)
+        teacher.first_name = first_name.strip()
+        teacher.last_name = last_name.strip()
+        teacher.tax_code = tax_code.strip().upper() or None
+        teacher.email = email.strip() or None
+        teacher.phone = phone.strip() or None
+        teacher.qualifications = qualifications.strip() or None
+        teacher.notes = notes.strip() or None
+        db.commit()
+        return RedirectResponse("/teachers", status_code=303)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Codice fiscale già presente nell'anagrafica docenti")
+    finally:
+        db.close()
