@@ -12,7 +12,7 @@
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Titolo documento<input name="title" maxlength="200" required placeholder="Es. Documento identità allievo"></label>
 <label>Categoria<select name="category" required><option value="">Seleziona categoria</option>{% for c in ['Identità','Iscrizione','Didattica','Docente','Amministrativo','Esame','Attestato','Altro'] %}<option value="{{ c }}">{{ c }}</option>{% endfor %}</select></label>
-<label>Collega a<select name="related_type" id="related_type"><option value="">Nessun collegamento</option><option value="corso">Corso</option><option value="edizione">Edizione</option><option value="allievo">Allievo</option><option value="docente">Docente</option></select></label>
+<label>Collega a<select name="related_type" id="related_type"><option value="">Nessun collegamento</option><option value="corso">Corso</option><option value="edizione">Edizione</option><option value="allievo">Allievo</option><option value="docente">Docente</option><option value="esame">Sessione d'esame</option></select></label>
 <label>Elemento collegato<select name="related_id" id="related_id"><option value="">Nessuno</option></select></label>
 <label>Data scadenza<input type="date" name="expiry_date"></label>
 <label class="wide">File da archiviare<input type="file" name="document_file" accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv" required></label>
@@ -26,7 +26,8 @@ const relatedData = {
   corso: [{% for x in related_options.courses %}{id:{{ x.id }},label:{{ (x.code ~ ' · ' ~ x.title)|tojson }}},{% endfor %}],
   edizione: [{% for x in related_options.editions %}{id:{{ x.id }},label:{{ (x.code ~ ((' · ' ~ x.name) if x.name else ''))|tojson }}},{% endfor %}],
   allievo: [{% for x in related_options.students %}{id:{{ x.id }},label:{{ (x.last_name ~ ' ' ~ x.first_name)|tojson }}},{% endfor %}],
-  docente: [{% for x in related_options.teachers %}{id:{{ x.id }},label:{{ (x.last_name ~ ' ' ~ x.first_name)|tojson }}},{% endfor %}]
+  docente: [{% for x in related_options.teachers %}{id:{{ x.id }},label:{{ (x.last_name ~ ' ' ~ x.first_name)|tojson }}},{% endfor %}],
+  esame: [{% for x in related_options.exams %}{id:{{ x.id }},label:{{ (x.exam_date.strftime('%d/%m/%Y') ~ ' · ' ~ x.exam_type)|tojson }}},{% endfor %}]
 };
 const typeSelect=document.getElementById('related_type');
 const itemSelect=document.getElementById('related_id');
