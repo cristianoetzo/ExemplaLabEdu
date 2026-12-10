@@ -952,9 +952,9 @@ def validate_document_file(filename, content):
     elif suffix in {".doc", ".xls", ".ppt"}:
         valid = content.startswith(bytes.fromhex("d0cf11e0a1b11ae1"))
     elif suffix in {".docx", ".xlsx", ".pptx"}:
-        valid = content.startswith(b"PK\\x03\\x04")
+        valid = content.startswith(bytes.fromhex("504b0304"))
     elif suffix in {".txt", ".csv"}:
-        valid = b"\\x00" not in content[:4096]
+        valid = b"\x00" not in content[:4096]
     if not valid:
         raise HTTPException(status_code=400, detail="Il contenuto del file non corrisponde al formato dichiarato.")
     return suffix
