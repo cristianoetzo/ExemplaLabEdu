@@ -1,11 +1,17 @@
 <!doctype html>
 <html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Impostazioni · ExemplaLabEdu</title><link rel="stylesheet" href="/static/style.css"></head>
-<body><div class="layout"><aside class="sidebar"><div class="brand"><span class="brand-mark">E</span><div><strong>Exempla Lab</strong><small>EDU · Gestionale</small></div></div>
+<body><div class="layout"><aside class="sidebar"><div class="brand"><img class="brand-logo" src="/branding/logo" alt="Logo aziendale" onload="this.nextElementSibling.style.display='none'" onerror="this.remove()"><span class="brand-mark">E</span><div><strong>Exempla Lab</strong><small>EDU · Gestionale</small></div></div>
 <div class="nav-label">GESTIONE</div><a href="/">▦ &nbsp; Dashboard</a><a href="/courses">▤ &nbsp; Corsi ed edizioni</a><a href="/students">♙ &nbsp; Allievi</a><a href="/teachers">♧ &nbsp; Docenti</a>
 <div class="nav-label">SISTEMA</div><a href="/admin/users">♙ &nbsp; Utenti e ruoli</a><a class="active" href="/settings">⚙ &nbsp; Impostazioni</a>
 <div class="nav-bottom"><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="nav-logout">⇥ &nbsp; Esci</button></form><small>Versione {{ version }}</small></div></aside>
 <main class="content"><header><div><span class="eyebrow">SISTEMA</span><h1>Impostazioni</h1><p>Gestione e sicurezza dei dati dell'applicazione.</p></div><div class="avatar">{{ user.full_name[:2]|upper }}</div></header>
+{% if request.query_params.get('logo') == 'ok' %}<div class="notice success">Logo aziendale aggiornato correttamente.</div>{% elif request.query_params.get('logo') == 'deleted' %}<div class="notice success">Logo aziendale rimosso.</div>{% endif %}
 {% if request.query_params.get('import') == 'ok' %}<div class="notice success">Database ripristinato correttamente. Per sicurezza è stata conservata una copia del database precedente.</div>{% endif %}
+<section class="panel settings-panel"><div class="panel-head"><div><h3>Logo aziendale</h3><p>Personalizza l'identità visiva di ExemplaLabEdu.</p></div><span class="settings-icon">✦</span></div>
+<p class="settings-description">Carica il logo della tua agenzia: verrà mostrato nell'intestazione laterale delle pagine e nella schermata di accesso. Formati supportati: PNG, JPG e WEBP. Dimensione massima 3 MB.</p>
+<div class="logo-preview"><img src="/branding/logo" alt="Anteprima logo aziendale" onerror="this.style.display='none'"><span>Anteprima del logo attuale</span></div>
+<form class="import-form" method="post" action="/settings/logo" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{{ csrf }}"><label for="logo_file">Seleziona il logo aziendale</label><input id="logo_file" name="logo_file" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" required><button type="submit">Carica e applica logo</button></form>
+<form method="post" action="/settings/logo/delete" onsubmit="return confirm('Vuoi rimuovere il logo aziendale?');" class="logo-delete-form"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit" class="secondary">Rimuovi logo</button></form></section>
 <section class="panel settings-panel"><div class="panel-head"><div><h3>Esporta database</h3><p>Scarica una copia completa dei dati di ExemplaLabEdu.</p></div><span class="settings-icon">↓</span></div>
 <p class="settings-description">Il file contiene utenti, corsi, edizioni, allievi, docenti, iscrizioni e tutti gli altri dati registrati. Conservalo in un luogo sicuro: contiene anche le credenziali utente in forma protetta.</p>
 <a class="action-link" href="/settings/database/export">Scarica backup database</a></section>
