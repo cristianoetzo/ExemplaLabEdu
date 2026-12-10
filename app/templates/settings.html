@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Impostazioni · ExemplaLabEdu</title><link rel="stylesheet" href="/static/style.css"></head>
+<body><div class="layout"><aside class="sidebar"><div class="brand"><span class="brand-mark">E</span><div><strong>Exempla Lab</strong><small>EDU · Gestionale</small></div></div>
+<div class="nav-label">GESTIONE</div><a href="/">▦ &nbsp; Dashboard</a><a href="/courses">▤ &nbsp; Corsi ed edizioni</a><a href="/students">♙ &nbsp; Allievi</a><a href="/teachers">♧ &nbsp; Docenti</a>
+<div class="nav-label">SISTEMA</div><a href="/admin/users">♙ &nbsp; Utenti e ruoli</a><a class="active" href="/settings">⚙ &nbsp; Impostazioni</a>
+<div class="nav-bottom"><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="nav-logout">⇥ &nbsp; Esci</button></form><small>Versione {{ version }}</small></div></aside>
+<main class="content"><header><div><span class="eyebrow">SISTEMA</span><h1>Impostazioni</h1><p>Gestione e sicurezza dei dati dell'applicazione.</p></div><div class="avatar">{{ user.full_name[:2]|upper }}</div></header>
+{% if request.query_params.get('import') == 'ok' %}<div class="notice success">Database ripristinato correttamente. Per sicurezza è stata conservata una copia del database precedente.</div>{% endif %}
+<section class="panel settings-panel"><div class="panel-head"><div><h3>Esporta database</h3><p>Scarica una copia completa dei dati di ExemplaLabEdu.</p></div><span class="settings-icon">↓</span></div>
+<p class="settings-description">Il file contiene utenti, corsi, edizioni, allievi, docenti, iscrizioni e tutti gli altri dati registrati. Conservalo in un luogo sicuro: contiene anche le credenziali utente in forma protetta.</p>
+<a class="action-link" href="/settings/database/export">Scarica backup database</a></section>
+<section class="panel settings-panel"><div class="panel-head"><div><h3>Importa database</h3><p>Ripristina i dati da un backup SQLite precedentemente esportato.</p></div><span class="settings-icon">↑</span></div>
+<div class="notice warning">Attenzione: l'importazione sostituisce tutti i dati attualmente presenti con quelli contenuti nel backup. Prima del ripristino viene comunque creato automaticamente un backup di sicurezza.</div>
+<form class="import-form" method="post" action="/settings/database/import" enctype="multipart/form-data" onsubmit="return confirm('Confermi il ripristino? I dati attuali saranno sostituiti dal contenuto del backup.');">
+<input type="hidden" name="csrf" value="{{ csrf }}"><label for="backup_file">File di backup (.db, .sqlite, .sqlite3)</label><input id="backup_file" name="backup_file" type="file" accept=".db,.sqlite,.sqlite3" required><button type="submit">Ripristina database</button></form>
+</section><footer>ExemplaLabEdu · Versione {{ version }}</footer></main></div></body></html>
