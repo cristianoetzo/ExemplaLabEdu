@@ -976,6 +976,7 @@ def document_related_options(db):
         "editions": db.scalars(select(models.CourseEdition).order_by(models.CourseEdition.code)).all(),
         "students": db.scalars(select(models.Student).order_by(models.Student.last_name, models.Student.first_name)).all(),
         "teachers": db.scalars(select(models.Teacher).order_by(models.Teacher.last_name, models.Teacher.first_name)).all(),
+        "exams": db.scalars(select(models.ExamSession).order_by(models.ExamSession.exam_date.desc())).all(),
     }
 
 
@@ -1021,7 +1022,7 @@ async def upload_document(request: Request, title: str = Form(...), category: st
             raise HTTPException(status_code=400, detail="Titolo e categoria sono obbligatori.")
         allowed_relations = {
             "corso": models.Course, "edizione": models.CourseEdition,
-            "allievo": models.Student, "docente": models.Teacher
+            "allievo": models.Student, "docente": models.Teacher, "esame": models.ExamSession
         }
         relation_id = None
         if related_type:
