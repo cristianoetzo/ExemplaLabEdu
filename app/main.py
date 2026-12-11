@@ -2537,8 +2537,6 @@ def save_reporting_personnel_costs(request: Request, edition_id: int,
         for name, hours, rate in zip(admin_names, admin_hours, admin_rates):
             clean_name = name.strip()
             if not clean_name:
-                if hours.strip() or rate.strip():
-                    raise HTTPException(status_code=400, detail="Inserisci il nominativo del personale amministrativo.")
                 continue
             staff_values.append((clean_name[:160], parse_nonnegative(hours, "Ore impegnate"), parse_nonnegative(rate, "Costo orario amministrativo")))
         db.query(models.EditionTeacherCost).filter_by(edition_id=edition_id).delete(synchronize_session=False)
