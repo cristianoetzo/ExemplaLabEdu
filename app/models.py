@@ -172,3 +172,12 @@ class RegionalProfileADA(Base):
     ada_code = Column(String(30), ForeignKey("regional_adas.code"), nullable=False, index=True)
     profile = relationship("RegionalProfile")
     ada = relationship("RegionalADA")
+
+
+class RegionalProfileDetail(Base):
+    __tablename__ = "regional_profile_details"
+    profile_id = Column(Integer, ForeignKey("regional_profiles.id", ondelete="CASCADE"), primary_key=True)
+    data_json = Column(Text, nullable=False)
+    source_filename = Column(String(250))
+    imported_at = Column(DateTime(timezone=True), server_default=func.now())
+    profile = relationship("RegionalProfile")
