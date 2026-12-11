@@ -2547,7 +2547,10 @@ def build_reporting_data(db):
                     and candidate.start_date and candidate.start_date <= annual_end
                     and (candidate.end_date is None or candidate.end_date >= purchase_date)]
                 if peers:
-                    expense_total += float(expense.amount or 0) / len(peers)
+                    amount_cents = int(round(float(expense.amount or 0) * 100))
+                    base_cents, extra_cents = divmod(amount_cents, len(peers))
+                    share_cents = base_cents + (1 if peers.index(edition) < extra_cents else 0)
+                    expense_total += share_cents / 100
         edition_rows.append({
             "edition": edition,
             "course": courses.get(edition.course_id),
