@@ -27,7 +27,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.33")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.34")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -45,6 +45,18 @@ with engine.begin() as connection:
         connection.execute(text('ALTER TABLE course_editions ADD COLUMN classroom_hourly_cost NUMERIC(10, 2) NOT NULL DEFAULT 0'))
     if 'laboratory_hourly_cost' not in edition_columns:
         connection.execute(text('ALTER TABLE course_editions ADD COLUMN laboratory_hourly_cost NUMERIC(10, 2) NOT NULL DEFAULT 0'))
+    if 'reporting_method' not in edition_columns:
+        connection.execute(text("ALTER TABLE course_editions ADD COLUMN reporting_method VARCHAR(30) NOT NULL DEFAULT 'costi_reali'"))
+    if 'ucs_unit_label' not in edition_columns:
+        connection.execute(text('ALTER TABLE course_editions ADD COLUMN ucs_unit_label VARCHAR(120)'))
+    if 'ucs_unit_cost' not in edition_columns:
+        connection.execute(text('ALTER TABLE course_editions ADD COLUMN ucs_unit_cost NUMERIC(12, 2) NOT NULL DEFAULT 0'))
+    if 'ucs_quantity' not in edition_columns:
+        connection.execute(text('ALTER TABLE course_editions ADD COLUMN ucs_quantity NUMERIC(12, 2) NOT NULL DEFAULT 0'))
+    if 'flat_rate_percent' not in edition_columns:
+        connection.execute(text('ALTER TABLE course_editions ADD COLUMN flat_rate_percent NUMERIC(6, 2) NOT NULL DEFAULT 0'))
+    if 'flat_rate_base' not in edition_columns:
+        connection.execute(text('ALTER TABLE course_editions ADD COLUMN flat_rate_base NUMERIC(12, 2) NOT NULL DEFAULT 0'))
 expense_columns = {column['name'] for column in inspect(engine).get_columns('expenses')}
 if 'is_annual' not in expense_columns:
     with engine.begin() as connection:
@@ -2654,10 +2666,22 @@ def reporting_page(request: Request, edition_id: int = 0):
             classroom_cost_total = planned_hours * classroom_hourly_cost
             laboratory_cost_total = planned_hours * laboratory_hourly_cost
             public_price = float(selected.public_price or 0)
-            is_self_funded = bool(selected.course and (selected.course.funding_type or "").strip().lower() == "autofinanziato")
+            funding_type = (selected.course.funding_type or "").strip().lower() if selected.course else ""
+            is_self_funded = funding_type == "autofinanziato"
+            is_funded = funding_type == "finanziato"
+            reporting_method = (selected.reporting_method or "costi_reali").strip().lower()
+            ucs_unit_label = selected.ucs_unit_label or "unità"
+            ucs_unit_cost = float(selected.ucs_unit_cost or 0)
+            ucs_quantity = float(selected.ucs_quantity or 0)
+            ucs_total = round(ucs_unit_cost * ucs_quantity, 2)
+            flat_rate_percent = float(selected.flat_rate_percent or 0)
+            flat_rate_base = float(selected.flat_rate_base or 0)
+            flat_rate_total = round(flat_rate_base * flat_rate_percent / 100, 2)
             revenue_total = public_price * (detail["active_students"] if detail else 0) if is_self_funded else 0.0
             teacher_cost_total = sum(item["total"] for item in teacher_cost_rows)
             admin_cost_total = sum(float(item.hours_committed or 0) * float(item.hourly_gross_cost or 0) for item in admin_staff)
+            real_cost_total = (float(detail["expenses_total"] or 0) + teacher_cost_total + admin_cost_total + classroom_cost_total + laboratory_cost_total) if detail else 0.0
+            funded_report_total = ucs_total if reporting_method == "ucs" else (flat_rate_base + flat_rate_total if reporting_method == "tassi_forfettari" else real_cost_total)
         totals = {
             "students": sum(x["active_students"] for x in rows),
             "lessons": sum(x["lessons_count"] for x in rows),
@@ -2673,6 +2697,17 @@ def reporting_page(request: Request, edition_id: int = 0):
             "teacher_cost_total": teacher_cost_total if selected else 0, "admin_cost_total": admin_cost_total if selected else 0,
             "personnel_cost_total": (teacher_cost_total + admin_cost_total) if selected else 0,
             "is_self_funded": is_self_funded if selected else False,
+            "is_funded": is_funded if selected else False,
+            "reporting_method": reporting_method if selected else "costi_reali",
+            "ucs_unit_label": ucs_unit_label if selected else "unità",
+            "ucs_unit_cost": ucs_unit_cost if selected else 0,
+            "ucs_quantity": ucs_quantity if selected else 0,
+            "ucs_total": ucs_total if selected else 0,
+            "flat_rate_percent": flat_rate_percent if selected else 0,
+            "flat_rate_base": flat_rate_base if selected else 0,
+            "flat_rate_total": flat_rate_total if selected else 0,
+            "real_cost_total": real_cost_total if selected else 0,
+            "funded_report_total": funded_report_total if selected else 0,
             "public_price": public_price if selected else 0,
             "planned_hours_for_facilities": planned_hours if selected else 0,
             "classroom_hourly_cost": classroom_hourly_cost if selected else 0,
@@ -2757,7 +2792,9 @@ def save_reporting_personnel_costs(request: Request, edition_id: int,
 @app.post("/reporting/{edition_id}/economic-data")
 def save_reporting_economic_data(request: Request, edition_id: int,
         public_price: str = Form("0"), classroom_hourly_cost: str = Form("0"),
-        laboratory_hourly_cost: str = Form("0"), csrf: str = Form(...)):
+        laboratory_hourly_cost: str = Form("0"), reporting_method: str = Form("costi_reali"),
+        ucs_unit_label: str = Form(""), ucs_unit_cost: str = Form("0"), ucs_quantity: str = Form("0"),
+        flat_rate_percent: str = Form("0"), flat_rate_base: str = Form("0"), csrf: str = Form(...)):
     check_csrf(request, csrf)
     db = SessionLocal()
     try:
@@ -2780,6 +2817,20 @@ def save_reporting_economic_data(request: Request, edition_id: int,
             edition.public_price = 0
         edition.classroom_hourly_cost = parse_amount(classroom_hourly_cost, "Costo orario aula")
         edition.laboratory_hourly_cost = parse_amount(laboratory_hourly_cost, "Costo orario laboratorio")
+        course_is_funded = bool(course and (course.funding_type or "").strip().lower() == "finanziato")
+        if course_is_funded:
+            if reporting_method not in {"costi_reali", "ucs", "tassi_forfettari"}:
+                raise HTTPException(status_code=400, detail="Modalità di rendicontazione non valida.")
+            edition.reporting_method = reporting_method
+            edition.ucs_unit_label = (ucs_unit_label or "").strip()[:120] or "unità"
+            edition.ucs_unit_cost = parse_amount(ucs_unit_cost, "Costo unitario UCS")
+            edition.ucs_quantity = parse_amount(ucs_quantity, "Quantità UCS")
+            edition.flat_rate_percent = parse_amount(flat_rate_percent, "Percentuale forfettaria")
+            if edition.flat_rate_percent > 100:
+                raise HTTPException(status_code=400, detail="La percentuale forfettaria non può superare il 100%.")
+            edition.flat_rate_base = parse_amount(flat_rate_base, "Base di calcolo forfettaria")
+        else:
+            edition.reporting_method = "costi_reali"
         db.commit()
         return RedirectResponse(f"/reporting?edition_id={edition_id}#quadro-economico", status_code=303)
     except Exception:
