@@ -1087,6 +1087,7 @@ def delete_edition(request: Request, edition_id: int, csrf: str = Form(...)):
         db.query(models.Expense).filter_by(edition_id=edition_id).delete(synchronize_session=False)
         db.query(models.EditionTeacherCost).filter_by(edition_id=edition_id).delete(synchronize_session=False)
         db.query(models.EditionAdministrativeStaff).filter_by(edition_id=edition_id).delete(synchronize_session=False)
+        db.execute(models.edition_teachers.delete().where(models.edition_teachers.c.edition_id == edition_id))
         db.delete(edition)
         db.commit()
         return RedirectResponse("/courses", status_code=303)
