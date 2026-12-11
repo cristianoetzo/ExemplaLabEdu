@@ -284,7 +284,7 @@ def logout(request: Request, csrf: str = Form(...)):
     return RedirectResponse("/login", status_code=303)
 
 @app.get("/", response_class=HTMLResponse)
-def dashboard(request: Request):
+def dashboard(request: Request, course_q: str = "", student_q: str = ""):
     db = SessionLocal()
     try:
         user = current_user(request, db)
@@ -296,9 +296,46 @@ def dashboard(request: Request):
             "teachers": db.scalar(select(func.count()).select_from(models.Teacher)) or 0,
             "editions": db.scalar(select(func.count()).select_from(models.CourseEdition)) or 0,
         }
+        course_results, student_results = [], []
+        if course_q.strip() and "courses" in accessible_modules(user):
+            term = f"%{course_q.strip()}%"
+            found = db.scalars(select(models.Course).where(
+                (models.Course.title.ilike(term)) | (models.Course.code.ilike(term)) |
+                (models.Course.category.ilike(term))
+            ).order_by(models.Course.title).limit(10)).all()
+            for course in found:
+                editions = db.scalars(select(models.CourseEdition).where(
+                    models.CourseEdition.course_id == course.id
+                ).order_by(models.CourseEdition.start_date.desc(), models.CourseEdition.id.desc())).all()
+                rows = []
+                for edition in editions:
+                    count = db.scalar(select(func.count()).select_from(models.Enrollment).where(
+                        models.Enrollment.edition_id == edition.id
+                    )) or 0
+                    rows.append({"edition": edition, "enrolled": count})
+                course_results.append({"course": course, "editions": rows})
+        if student_q.strip() and "students" in accessible_modules(user):
+            term = f"%{student_q.strip()}%"
+            found = db.scalars(select(models.Student).where(
+                (models.Student.first_name.ilike(term)) | (models.Student.last_name.ilike(term)) |
+                (models.Student.tax_code.ilike(term)) | (models.Student.email.ilike(term))
+            ).order_by(models.Student.last_name, models.Student.first_name).limit(10)).all()
+            for student in found:
+                enrollments = db.scalars(select(models.Enrollment).where(
+                    models.Enrollment.student_id == student.id
+                ).order_by(models.Enrollment.enrollment_date.desc(), models.Enrollment.id.desc())).all()
+                history = []
+                for enrollment in enrollments:
+                    edition = db.get(models.CourseEdition, enrollment.edition_id)
+                    if edition:
+                        history.append({"course": db.get(models.Course, edition.course_id),
+                                        "edition": edition, "enrollment": enrollment})
+                student_results.append({"student": student, "history": history})
         return templates.TemplateResponse("dashboard.html", {
             "request": request, "app_name": APP_NAME, "version": APP_VERSION, "stats": stats,
-            "user": user, "csrf": csrf_token(request), "accessible_modules": accessible_modules(user)
+            "user": user, "csrf": csrf_token(request), "accessible_modules": accessible_modules(user),
+            "course_q": course_q, "student_q": student_q,
+            "course_results": course_results, "student_results": student_results
         })
     finally:
         db.close()
