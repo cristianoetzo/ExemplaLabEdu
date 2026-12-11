@@ -1936,9 +1936,10 @@ def edit_lesson(request: Request, lesson_id: int, lesson_date: str = Form(...),
         selected_teacher = int(teacher_id) if teacher_id.strip() else None
         if selected_teacher and not db.get(models.Teacher, selected_teacher):
             raise HTTPException(status_code=400, detail="Docente selezionato non valido.")
-        hours = float(planned_hours) if planned_hours.strip() else lesson_hours(start, end)
-        if hours <= 0 or hours > 24:
-            raise HTTPException(status_code=400, detail="Le ore previste devono essere maggiori di zero e non superiori a 24.")
+        try:
+            hours = parse_finite_number(planned_hours, "Ore previste", minimum=0.01, maximum=24) if planned_hours.strip() else lesson_hours(start, end)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         edition_id = lesson.edition_id
         lesson.lesson_date = parsed_date
         lesson.start_time = start_time.strip()
