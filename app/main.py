@@ -27,7 +27,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.24")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.25")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -865,7 +865,14 @@ def courses_page(request: Request, q: str = ""):
         courses = db.scalars(stmt).all()
         regional_profiles = db.scalars(select(models.RegionalProfile).order_by(models.RegionalProfile.title)).all()
         editions = {c.id: db.scalars(select(models.CourseEdition).where(models.CourseEdition.course_id == c.id).order_by(models.CourseEdition.start_date.desc())).all() for c in courses}
-        ctx.update({"courses": courses, "editions": editions, "regional_profiles": regional_profiles, "q": q})
+        modules = {c.id: db.scalars(select(models.CourseModule).where(models.CourseModule.course_id == c.id).order_by(models.CourseModule.position, models.CourseModule.id)).all() for c in courses}
+        teachers = db.scalars(select(models.Teacher).order_by(models.Teacher.last_name, models.Teacher.first_name)).all()
+        profile_adas = {}
+        for profile in regional_profiles:
+            links = db.scalars(select(models.RegionalProfileADA).where(models.RegionalProfileADA.profile_id == profile.id)).all()
+            profile_adas[profile.id] = [(link.ada_code, link.ada.title if link.ada else link.ada_code) for link in links]
+        ctx.update({"courses": courses, "editions": editions, "modules": modules, "teachers": teachers,
+                    "profile_adas": profile_adas, "regional_profiles": regional_profiles, "q": q})
         return templates.TemplateResponse("courses.html", ctx)
     finally: db.close()
 
@@ -922,6 +929,90 @@ def edit_course(request: Request, course_id: int, code: str = Form(...), title: 
         db.commit(); return RedirectResponse("/courses", status_code=303)
     except IntegrityError:
         db.rollback(); raise HTTPException(400, "Codice corso già utilizzato")
+    finally: db.close()
+
+
+
+@app.post("/courses/{course_id}/modules")
+def create_course_module(request: Request, course_id: int, title: str = Form(...),
+                         description: str = Form(""), duration_hours: str = Form("0"),
+                         ada_code: str = Form(""), teacher_ids: list[int] = Form([]),
+                         csrf: str = Form(...)):
+    check_csrf(request, csrf); db = SessionLocal()
+    try:
+        user = require_user(request, db)
+        if user.role == "lettura": raise HTTPException(403)
+        course = db.get(models.Course, course_id)
+        if not course: raise HTTPException(404)
+        try: hours = float(duration_hours or 0)
+        except ValueError: raise HTTPException(400, "Durata del modulo non valida.")
+        if hours <= 0 or hours > 10000: raise HTTPException(400, "La durata deve essere maggiore di zero.")
+        regional = (course.category or "").strip().lower() == "corsi regione sardegna"
+        ada = ada_code.strip() or None
+        if regional:
+            if not course.regional_profile_id:
+                raise HTTPException(400, "Collega prima un profilo regionale al corso.")
+            if not ada:
+                raise HTTPException(400, "Per i corsi regionali è obbligatorio selezionare un'AdA per ogni modulo.")
+            valid = db.scalar(select(models.RegionalProfileADA.id).where(
+                models.RegionalProfileADA.profile_id == course.regional_profile_id,
+                models.RegionalProfileADA.ada_code == ada))
+            if not valid: raise HTTPException(400, "L'AdA selezionata non appartiene al profilo collegato al corso.")
+        else:
+            ada = None
+        selected = db.scalars(select(models.Teacher).where(models.Teacher.id.in_(set(teacher_ids)))).all() if teacher_ids else []
+        if len(selected) != len(set(teacher_ids)): raise HTTPException(400, "Uno o più docenti selezionati non sono validi.")
+        position = db.scalar(select(func.max(models.CourseModule.position)).where(models.CourseModule.course_id == course_id)) or 0
+        module = models.CourseModule(course_id=course_id, title=title.strip(), description=description.strip() or None,
+                                     duration_hours=hours, ada_code=ada, position=position + 1, teachers=selected)
+        db.add(module); db.commit()
+        return RedirectResponse("/courses", status_code=303)
+    finally: db.close()
+
+
+@app.post("/courses/{course_id}/modules/{module_id}/edit")
+def edit_course_module(request: Request, course_id: int, module_id: int, title: str = Form(...),
+                       description: str = Form(""), duration_hours: str = Form("0"),
+                       ada_code: str = Form(""), teacher_ids: list[int] = Form([]),
+                       csrf: str = Form(...)):
+    check_csrf(request, csrf); db = SessionLocal()
+    try:
+        user = require_user(request, db)
+        if user.role == "lettura": raise HTTPException(403)
+        course = db.get(models.Course, course_id); module = db.get(models.CourseModule, module_id)
+        if not course or not module or module.course_id != course_id: raise HTTPException(404)
+        try: hours = float(duration_hours or 0)
+        except ValueError: raise HTTPException(400, "Durata del modulo non valida.")
+        if hours <= 0 or hours > 10000: raise HTTPException(400, "La durata deve essere maggiore di zero.")
+        regional = (course.category or "").strip().lower() == "corsi regione sardegna"
+        ada = ada_code.strip() or None
+        if regional:
+            if not course.regional_profile_id or not ada:
+                raise HTTPException(400, "Per i corsi regionali seleziona un'AdA del profilo collegato.")
+            valid = db.scalar(select(models.RegionalProfileADA.id).where(
+                models.RegionalProfileADA.profile_id == course.regional_profile_id,
+                models.RegionalProfileADA.ada_code == ada))
+            if not valid: raise HTTPException(400, "L'AdA selezionata non appartiene al profilo collegato al corso.")
+        else: ada = None
+        selected = db.scalars(select(models.Teacher).where(models.Teacher.id.in_(set(teacher_ids)))).all() if teacher_ids else []
+        if len(selected) != len(set(teacher_ids)): raise HTTPException(400, "Uno o più docenti selezionati non sono validi.")
+        module.title=title.strip(); module.description=description.strip() or None
+        module.duration_hours=hours; module.ada_code=ada; module.teachers=selected
+        db.commit()
+        return RedirectResponse("/courses", status_code=303)
+    finally: db.close()
+
+
+@app.post("/courses/{course_id}/modules/{module_id}/delete")
+def delete_course_module(request: Request, course_id: int, module_id: int, csrf: str = Form(...)):
+    check_csrf(request, csrf); db = SessionLocal()
+    try:
+        user = require_user(request, db)
+        if user.role == "lettura": raise HTTPException(403)
+        module = db.get(models.CourseModule, module_id)
+        if not module or module.course_id != course_id: raise HTTPException(404)
+        db.delete(module); db.commit()
+        return RedirectResponse("/courses", status_code=303)
     finally: db.close()
 
 
