@@ -18,7 +18,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.10")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.11")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -1259,5 +1259,135 @@ def update_exam_candidate(request: Request, candidate_id: int, outcome: str = Fo
         session_id = candidate.exam_session_id
         db.commit()
         return RedirectResponse(f"/exams?session_id={session_id}", status_code=303)
+    finally:
+        db.close()
+
+
+# --- Amministrazione: registro costi per edizione (v1.0.11) ---
+
+def require_accounting_user(request, db):
+    user = require_user(request, db)
+    if user.role not in {"admin", "amministrazione"}:
+        raise HTTPException(status_code=403, detail="Funzione riservata ad amministrazione e amministratore.")
+    return user
+
+
+@app.get("/administration", response_class=HTMLResponse)
+def administration_page(request: Request, q: str = "", edition_id: int = 0):
+    db = SessionLocal()
+    try:
+        ctx = module_context(request, db, "Amministrazione")
+        if ctx is None:
+            return RedirectResponse("/login", status_code=303)
+        editions = db.scalars(
+            select(models.CourseEdition).order_by(models.CourseEdition.code)
+        ).all()
+        courses = {c.id: c for c in db.scalars(select(models.Course)).all()}
+        stmt = select(models.Expense).order_by(
+            models.Expense.expense_date.desc(), models.Expense.id.desc()
+        )
+        if edition_id:
+            stmt = stmt.where(models.Expense.edition_id == edition_id)
+        if q.strip():
+            term = f"%{q.strip()}%"
+            stmt = stmt.where(
+                models.Expense.description.ilike(term)
+                | models.Expense.supplier.ilike(term)
+                | models.Expense.category.ilike(term)
+            )
+        expenses = db.scalars(stmt).all()
+        total = sum((float(item.amount or 0) for item in expenses), 0.0)
+        category_totals = {}
+        for item in expenses:
+            key = item.category or "Non categorizzata"
+            category_totals[key] = category_totals.get(key, 0.0) + float(item.amount or 0)
+        ctx.update({
+            "editions": editions, "courses": courses, "expenses": expenses,
+            "total": total, "category_totals": sorted(category_totals.items(), key=lambda x: x[0].lower()),
+            "q": q, "selected_edition_id": edition_id,
+            "can_manage": ctx["user"].role in {"admin", "amministrazione"},
+        })
+        return templates.TemplateResponse("administration.html", ctx)
+    finally:
+        db.close()
+
+
+@app.post("/expenses")
+def create_expense(request: Request, description: str = Form(...), category: str = Form(""),
+                   amount: str = Form(...), expense_date: str = Form(""), supplier: str = Form(""),
+                   edition_id: str = Form(""), notes: str = Form(""), csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        require_accounting_user(request, db)
+        clean_description = description.strip()
+        try:
+            value = float(amount.replace(",", "."))
+        except (ValueError, AttributeError):
+            raise HTTPException(status_code=400, detail="Importo non valido.")
+        if not clean_description or value <= 0 or value > 1000000000:
+            raise HTTPException(status_code=400, detail="Inserisci una descrizione e un importo positivo valido.")
+        parsed_date = parse_date(expense_date)
+        selected_edition = int(edition_id) if edition_id.strip() else None
+        if selected_edition and not db.get(models.CourseEdition, selected_edition):
+            raise HTTPException(status_code=400, detail="Edizione selezionata non valida.")
+        db.add(models.Expense(
+            edition_id=selected_edition, description=clean_description[:250],
+            category=category.strip()[:100] or None, amount=value, expense_date=parsed_date,
+            supplier=supplier.strip()[:200] or None, notes=notes.strip() or None
+        ))
+        db.commit()
+        return RedirectResponse("/administration", status_code=303)
+    finally:
+        db.close()
+
+
+@app.post("/expenses/{expense_id}/edit")
+def edit_expense(request: Request, expense_id: int, description: str = Form(...),
+                 category: str = Form(""), amount: str = Form(...), expense_date: str = Form(""),
+                 supplier: str = Form(""), edition_id: str = Form(""), notes: str = Form(""),
+                 csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        require_accounting_user(request, db)
+        expense = db.get(models.Expense, expense_id)
+        if not expense:
+            raise HTTPException(status_code=404, detail="Costo non trovato.")
+        try:
+            value = float(amount.replace(",", "."))
+        except (ValueError, AttributeError):
+            raise HTTPException(status_code=400, detail="Importo non valido.")
+        clean_description = description.strip()
+        if not clean_description or value <= 0 or value > 1000000000:
+            raise HTTPException(status_code=400, detail="Inserisci una descrizione e un importo positivo valido.")
+        selected_edition = int(edition_id) if edition_id.strip() else None
+        if selected_edition and not db.get(models.CourseEdition, selected_edition):
+            raise HTTPException(status_code=400, detail="Edizione selezionata non valida.")
+        expense.edition_id = selected_edition
+        expense.description = clean_description[:250]
+        expense.category = category.strip()[:100] or None
+        expense.amount = value
+        expense.expense_date = parse_date(expense_date)
+        expense.supplier = supplier.strip()[:200] or None
+        expense.notes = notes.strip() or None
+        db.commit()
+        return RedirectResponse("/administration", status_code=303)
+    finally:
+        db.close()
+
+
+@app.post("/expenses/{expense_id}/delete")
+def delete_expense(request: Request, expense_id: int, csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        require_accounting_user(request, db)
+        expense = db.get(models.Expense, expense_id)
+        if not expense:
+            raise HTTPException(status_code=404, detail="Costo non trovato.")
+        db.delete(expense)
+        db.commit()
+        return RedirectResponse("/administration", status_code=303)
     finally:
         db.close()
