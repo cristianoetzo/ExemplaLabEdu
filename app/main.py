@@ -538,9 +538,27 @@ def inapp_public_sardinia_profiles(html):
         )
     return profiles
 
+def inapp_public_adas(html):
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(html, "html.parser")
+    pattern = re.compile(r"^(ADA[.]?\d{2}[.]\d{2}[.]\d{2})\s+(.+)$", re.I)
+    found = {}
+    for anchor in soup.find_all("a"):
+        label = re.sub(r"\s+", " ", anchor.get_text(" ", strip=True))
+        match = pattern.match(label)
+        if match:
+            code = "ADA." + re.sub(r"^ADA[.]?", "", match.group(1), flags=re.I)
+            found[code] = match.group(2).strip()[:250]
+    if not found:
+        raise ValueError("Il catalogo pubblico delle ADA non è stato riconosciuto. Archivio invariato.")
+    if len(found) > 10000:
+        raise ValueError("Numero di ADA superiore al limite di sicurezza.")
+    return found
+
 def inapp_sync_sardinia_public():
     html = inapp_public_page()
     profiles = inapp_public_sardinia_profiles(html)
+    ada_catalog = inapp_public_adas(html)
     imported = updated = 0
     db = SessionLocal()
     try:
@@ -566,8 +584,14 @@ def inapp_sync_sardinia_public():
             profile.sep_code = item["sep_code"]
             profile.source_region = "Sardegna"
             profile.updated_at = datetime.utcnow()
+        for code, title in ada_catalog.items():
+            ada_record = db.get(models.RegionalADA, code)
+            if ada_record is None:
+                db.add(models.RegionalADA(code=code, title=title))
+            else:
+                ada_record.title = title
         db.commit()
-        return imported, updated, len(profiles)
+        return imported, updated, len(profiles), len(ada_catalog)
     except Exception:
         db.rollback()
         raise
@@ -585,9 +609,9 @@ def sync_regional_repertory(request: Request, csrf: str = Form(...)):
     finally:
         db.close()
     try:
-        imported, updated_count, total = inapp_sync_sardinia_public()
+        imported, updated_count, total, ada_total = inapp_sync_sardinia_public()
         return RedirectResponse("/regional-repertory?sync=ok&updated=" + str(imported) +
-            "&modified=" + str(updated_count) + "&linked=0&total=" + str(total), status_code=303)
+            "&modified=" + str(updated_count) + "&linked=0&total=" + str(total) + "&adas=" + str(ada_total), status_code=303)
     except ValueError as exc:
         return RedirectResponse("/regional-repertory?sync=error&message=" +
             urllib.parse.quote(str(exc)[:240]), status_code=303)
