@@ -202,3 +202,24 @@ class CourseModule(Base):
     course = relationship("Course", back_populates="modules")
     teachers = relationship("Teacher", secondary=course_module_teachers, order_by="Teacher.last_name, Teacher.first_name")
     ada = relationship("RegionalADA")
+
+
+class EditionTeacherCost(Base):
+    __tablename__ = "edition_teacher_costs"
+    __table_args__ = (UniqueConstraint("edition_id", "teacher_id", name="uq_edition_teacher_cost"),)
+    id = Column(Integer, primary_key=True)
+    edition_id = Column(Integer, ForeignKey("course_editions.id", ondelete="CASCADE"), nullable=False, index=True)
+    teacher_id = Column(Integer, ForeignKey("teachers.id"), nullable=False, index=True)
+    hourly_gross_cost = Column(Numeric(10, 2), nullable=False, default=0)
+    edition = relationship("CourseEdition")
+    teacher = relationship("Teacher")
+
+
+class EditionAdministrativeStaff(Base):
+    __tablename__ = "edition_administrative_staff"
+    id = Column(Integer, primary_key=True)
+    edition_id = Column(Integer, ForeignKey("course_editions.id", ondelete="CASCADE"), nullable=False, index=True)
+    full_name = Column(String(160), nullable=False)
+    hours_committed = Column(Numeric(8, 2), nullable=False, default=0)
+    hourly_gross_cost = Column(Numeric(10, 2), nullable=False, default=0)
+    edition = relationship("CourseEdition")
