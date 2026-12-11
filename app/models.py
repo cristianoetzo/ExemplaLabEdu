@@ -33,6 +33,8 @@ class Course(Base):
     title = Column(String(200), nullable=False, index=True)
     category = Column(String(120))
     funding_type = Column(String(120))
+    cup = Column(String(15))
+    local_code = Column(String(80))
     total_hours = Column(Numeric(8, 2), default=0)
     status = Column(String(30), default="bozza", nullable=False)
     description = Column(Text)
