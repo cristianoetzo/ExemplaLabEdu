@@ -27,7 +27,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.28")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.29")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -980,7 +980,7 @@ def edit_course_module(request: Request, course_id: int, module_id: int, title: 
         try: hours = float(duration_hours or 0)
         except ValueError: raise HTTPException(400, "Durata del modulo non valida.")
         if hours <= 0 or hours > 10000: raise HTTPException(400, "La durata deve essere maggiore di zero.")
-        regional = (course.category or "").strip().lower() == "corsi regione sardegna"
+        regional = bool(course.regional_profile_id) or (course.category or "").strip().lower() == "corsi regione sardegna"
         ada = ada_code.strip() or None
         if regional:
             if not course.regional_profile_id or not ada:
@@ -1015,7 +1015,8 @@ def delete_course_module(request: Request, course_id: int, module_id: int, csrf:
 @app.post("/courses/{course_id}/editions")
 def create_edition(request: Request, course_id: int, code: str = Form(...), name: str = Form(""),
                     start_date: str = Form(""), end_date: str = Form(""), location: str = Form(""),
-                    planned_hours: str = Form("0"), status: str = Form("programmata"), csrf: str = Form(...)):
+                    planned_hours: str = Form("0"), status: str = Form("programmata"),
+                    teacher_ids: list[int] = Form([]), csrf: str = Form(...)):
     check_csrf(request, csrf); db=SessionLocal()
     try:
         user=require_user(request, db)
@@ -1025,8 +1026,13 @@ def create_edition(request: Request, course_id: int, code: str = Form(...), name
         start=parse_date(start_date); end=parse_date(end_date)
         if start and end and end < start: raise HTTPException(400, "La data di fine precede quella di inizio")
         if status not in {"programmata", "attiva", "conclusa", "sospesa"}: raise HTTPException(400)
-        db.add(models.CourseEdition(course_id=course_id, code=code.strip().upper(), name=name.strip() or None,
-            start_date=start, end_date=end, location=location.strip() or None, planned_hours=float(planned_hours or 0), status=status))
+        selected_teachers = db.scalars(select(models.Teacher).where(models.Teacher.id.in_(set(teacher_ids)))).all() if teacher_ids else []
+        if len(selected_teachers) != len(set(teacher_ids)):
+            raise HTTPException(400, "Uno o più docenti selezionati non sono validi.")
+        edition = models.CourseEdition(course_id=course_id, code=code.strip().upper(), name=name.strip() or None,
+            start_date=start, end_date=end, location=location.strip() or None, planned_hours=float(planned_hours or 0),
+            status=status, teachers=selected_teachers)
+        db.add(edition)
         db.commit(); return RedirectResponse("/courses", status_code=303)
     except IntegrityError:
         db.rollback(); raise HTTPException(400, "Codice edizione già utilizzato")
@@ -1036,7 +1042,8 @@ def create_edition(request: Request, course_id: int, code: str = Form(...), name
 @app.post("/editions/{edition_id}/edit")
 def edit_edition(request: Request, edition_id: int, code: str = Form(...), name: str = Form(""),
                  start_date: str = Form(""), end_date: str = Form(""), location: str = Form(""),
-                 planned_hours: str = Form("0"), status: str = Form("programmata"), csrf: str = Form(...)):
+                 planned_hours: str = Form("0"), status: str = Form("programmata"),
+                 teacher_ids: list[int] = Form([]), csrf: str = Form(...)):
     check_csrf(request, csrf); db=SessionLocal()
     try:
         user=require_user(request, db)
@@ -1046,12 +1053,48 @@ def edit_edition(request: Request, edition_id: int, code: str = Form(...), name:
         start=parse_date(start_date); end=parse_date(end_date)
         if start and end and end < start: raise HTTPException(400, "La data di fine precede quella di inizio")
         if status not in {"programmata", "attiva", "conclusa", "sospesa"}: raise HTTPException(400)
+        selected_teachers = db.scalars(select(models.Teacher).where(models.Teacher.id.in_(set(teacher_ids)))).all() if teacher_ids else []
+        if len(selected_teachers) != len(set(teacher_ids)):
+            raise HTTPException(400, "Uno o più docenti selezionati non sono validi.")
         obj.code=code.strip().upper(); obj.name=name.strip() or None; obj.start_date=start; obj.end_date=end
         obj.location=location.strip() or None; obj.planned_hours=float(planned_hours or 0); obj.status=status
+        obj.teachers = selected_teachers
         db.commit(); return RedirectResponse("/courses", status_code=303)
     except IntegrityError:
         db.rollback(); raise HTTPException(400, "Codice edizione già utilizzato")
     finally: db.close()
+
+
+@app.post("/editions/{edition_id}/delete")
+def delete_edition(request: Request, edition_id: int, csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        user = require_user(request, db)
+        if user.role == "lettura":
+            raise HTTPException(403)
+        edition = db.get(models.CourseEdition, edition_id)
+        if not edition:
+            raise HTTPException(404, "Edizione non trovata.")
+        lesson_ids = db.scalars(select(models.Lesson.id).where(models.Lesson.edition_id == edition_id)).all()
+        if lesson_ids:
+            db.query(models.Attendance).filter(models.Attendance.lesson_id.in_(lesson_ids)).delete(synchronize_session=False)
+        exam_ids = db.scalars(select(models.ExamSession.id).where(models.ExamSession.edition_id == edition_id)).all()
+        if exam_ids:
+            db.query(models.ExamCandidate).filter(models.ExamCandidate.exam_session_id.in_(exam_ids)).delete(synchronize_session=False)
+        db.query(models.ExamSession).filter_by(edition_id=edition_id).delete(synchronize_session=False)
+        db.query(models.Enrollment).filter_by(edition_id=edition_id).delete(synchronize_session=False)
+        db.query(models.Expense).filter_by(edition_id=edition_id).delete(synchronize_session=False)
+        db.query(models.EditionTeacherCost).filter_by(edition_id=edition_id).delete(synchronize_session=False)
+        db.query(models.EditionAdministrativeStaff).filter_by(edition_id=edition_id).delete(synchronize_session=False)
+        db.delete(edition)
+        db.commit()
+        return RedirectResponse("/courses", status_code=303)
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
 
 
 @app.get("/students/export.csv")
@@ -2475,7 +2518,7 @@ def reporting_page(request: Request, edition_id: int = 0):
             for lesson in lessons:
                 if lesson.teacher_id:
                     teacher_hours[lesson.teacher_id] = teacher_hours.get(lesson.teacher_id, 0.0) + float(lesson.planned_hours or 0)
-            teacher_ids = sorted(teacher_hours)
+            teacher_ids = sorted(set(teacher_hours) | {teacher.id for teacher in selected.teachers})
             teachers = db.scalars(select(models.Teacher).where(models.Teacher.id.in_(teacher_ids)).order_by(models.Teacher.last_name, models.Teacher.first_name)).all() if teacher_ids else []
             teacher_costs = {item.teacher_id: item for item in db.scalars(select(models.EditionTeacherCost).where(models.EditionTeacherCost.edition_id == selected.id)).all()}
             teacher_cost_rows = []
@@ -2519,7 +2562,7 @@ def save_reporting_personnel_costs(request: Request, edition_id: int,
         if not db.get(models.CourseEdition, edition_id):
             raise HTTPException(status_code=404, detail="Edizione non trovata.")
         lessons = db.scalars(select(models.Lesson).where(models.Lesson.edition_id == edition_id)).all()
-        allowed_teacher_ids = {item.teacher_id for item in lessons if item.teacher_id}
+        allowed_teacher_ids = {item.teacher_id for item in lessons if item.teacher_id} | {teacher.id for teacher in db.get(models.CourseEdition, edition_id).teachers}
         if len(teacher_ids) != len(teacher_rates) or any(tid not in allowed_teacher_ids for tid in teacher_ids):
             raise HTTPException(status_code=400, detail="Elenco docenti non valido. Ricarica la pagina.")
         def parse_nonnegative(value, label):
