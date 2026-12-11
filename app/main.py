@@ -449,7 +449,7 @@ def _pdf_field(text, label, stop_labels):
             continue
         parts = [match.group(1)] if match.group(1) else []
         for candidate in lines[i + 1:]:
-            if any(rx.match(candidate) for rx in stops):
+            if label_re.match(candidate) or any(rx.match(candidate) for rx in stops):
                 break
             if re.match(r"^\s*(?:Pagina \d+ di \d+|Data \d{2}/\d{2}/\d{4})", candidate, re.I):
                 break
