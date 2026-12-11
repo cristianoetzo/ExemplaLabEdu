@@ -243,6 +243,8 @@ class EditionAdministrativeStaff(Base):
     id = Column(Integer, primary_key=True)
     edition_id = Column(Integer, ForeignKey("course_editions.id", ondelete="CASCADE"), nullable=False, index=True)
     full_name = Column(String(160), nullable=False)
+    staff_member_id = Column(Integer, ForeignKey("staff_members.id"))
+    staff_member = relationship("StaffMember")
     hours_committed = Column(Numeric(8, 2), nullable=False, default=0)
     hourly_gross_cost = Column(Numeric(10, 2), nullable=False, default=0)
     edition = relationship("CourseEdition")
