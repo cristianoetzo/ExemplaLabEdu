@@ -21,7 +21,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.16")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.17")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -606,7 +606,7 @@ def edit_student(request: Request, student_id: int, first_name: str = Form(...),
 
 
 @app.get("/editions/{edition_id}/enrollments", response_class=HTMLResponse)
-def enrollments_page(request: Request, edition_id: int):
+def enrollments_page(request: Request, edition_id: int, imported: int = -1, skipped: int = 0):
     db=SessionLocal()
     try:
         ctx=module_context(request, db, "Iscritti all'edizione")
@@ -617,9 +617,143 @@ def enrollments_page(request: Request, edition_id: int):
         enrollments=db.scalars(select(models.Enrollment).where(models.Enrollment.edition_id==edition_id).order_by(models.Enrollment.enrollment_date.desc())).all()
         enrolled_ids={e.student_id for e in enrollments}
         students=db.scalars(select(models.Student).order_by(models.Student.last_name, models.Student.first_name)).all()
-        ctx.update({"edition":edition,"course":course,"enrollments":enrollments,"students":[s for s in students if s.id not in enrolled_ids]})
+        ctx.update({"edition":edition,"course":course,"enrollments":enrollments,"students":[s for s in students if s.id not in enrolled_ids],
+                    "imported": imported, "skipped": skipped})
         return templates.TemplateResponse("enrollments.html", ctx)
     finally: db.close()
+
+
+@app.get("/editions/{edition_id}/enrollments/export.csv")
+def export_edition_enrollments_csv(request: Request, edition_id: int):
+    db=SessionLocal()
+    try:
+        require_user(request, db)
+        edition=db.get(models.CourseEdition, edition_id)
+        if not edition: raise HTTPException(404)
+        course=db.get(models.Course, edition.course_id)
+        enrollments=db.scalars(select(models.Enrollment).where(models.Enrollment.edition_id==edition_id).order_by(models.Enrollment.id)).all()
+        output=io.StringIO()
+        writer=csv.writer(output, delimiter=";")
+        writer.writerow(["codice_edizione","codice_corso","codice_fiscale","nome","cognome","data_iscrizione","stato"])
+        for enrollment in enrollments:
+            student=db.get(models.Student, enrollment.student_id)
+            if not student: continue
+            writer.writerow([edition.code, course.code if course else "", student.tax_code or "",
+                             student.first_name, student.last_name,
+                             enrollment.enrollment_date.isoformat() if enrollment.enrollment_date else "",
+                             enrollment.status or "iscritto"])
+        content="\\ufeff"+output.getvalue()
+        filename="exemplalabedu-iscrizioni-"+edition.code.replace(" ","-")+"-"+datetime.now().strftime("%Y%m%d-%H%M%S")+".csv"
+        return Response(content=content, media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    finally: db.close()
+
+
+@app.post("/editions/{edition_id}/enrollments/import.csv")
+async def import_edition_enrollments_csv(request: Request, edition_id: int,
+                                         file: UploadFile = File(...), csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db=SessionLocal()
+    try:
+        require_user(request, db)
+        edition=db.get(models.CourseEdition, edition_id)
+        if not edition: raise HTTPException(404)
+        if not file.filename or not file.filename.lower().endswith(".csv"):
+            raise HTTPException(400, "Seleziona un file CSV")
+        raw=await file.read(5*1024*1024+1)
+        if len(raw)>5*1024*1024:
+            raise HTTPException(413, "Il file supera il limite di 5 MB")
+        try:
+            content=raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise HTTPException(400, "Il file deve essere codificato in UTF-8")
+        if not content.strip():
+            raise HTTPException(400, "Il file CSV è vuoto")
+        try:
+            delimiter=csv.Sniffer().sniff(content[:8192], delimiters=";,\\t").delimiter
+        except csv.Error:
+            delimiter=";"
+        reader=csv.DictReader(io.StringIO(content), delimiter=delimiter)
+        if not reader.fieldnames:
+            raise HTTPException(400, "Intestazioni CSV mancanti")
+        aliases={
+            "codice_fiscale":"tax_code","cf":"tax_code","tax_code":"tax_code",
+            "nome":"first_name","first_name":"first_name",
+            "cognome":"last_name","last_name":"last_name",
+            "data_iscrizione":"enrollment_date","enrollment_date":"enrollment_date",
+            "stato":"status","status":"status","codice_edizione":"edition_code",
+            "edition_code":"edition_code"
+        }
+        normalized={}
+        for header in reader.fieldnames:
+            key=(header or "").strip().lower().replace(" ","_")
+            if key in aliases: normalized[aliases[key]]=header
+        if not ({"tax_code","first_name","last_name"} & set(normalized)):
+            raise HTTPException(400, "Il CSV deve contenere codice_fiscale oppure nome e cognome")
+        rows=list(reader)
+        if len(rows)>5000:
+            raise HTTPException(413, "Il CSV supera il limite di 5.000 righe")
+        imported_count=0
+        skipped_count=0
+        existing_ids={x.student_id for x in db.scalars(select(models.Enrollment).where(models.Enrollment.edition_id==edition_id)).all()}
+        status_values={"iscritto","ammesso","ritirato","completato","escluso"}
+        for row in rows:
+            def value(field):
+                header=normalized.get(field)
+                return (row.get(header) or "").strip() if header else ""
+            row_edition=value("edition_code")
+            if row_edition and row_edition.casefold()!=edition.code.casefold():
+                skipped_count+=1
+                continue
+            tax_code=value("tax_code").upper()
+            student=None
+            if tax_code:
+                if len(tax_code)!=16:
+                    skipped_count+=1
+                    continue
+                student=db.scalar(select(models.Student).where(func.upper(models.Student.tax_code)==tax_code))
+            else:
+                first=value("first_name")
+                last=value("last_name")
+                if not first or not last:
+                    skipped_count+=1
+                    continue
+                matches=db.scalars(select(models.Student).where(
+                    func.lower(models.Student.first_name)==first.lower(),
+                    func.lower(models.Student.last_name)==last.lower()
+                )).all()
+                if len(matches)==1:
+                    student=matches[0]
+            if not student or student.id in existing_ids:
+                skipped_count+=1
+                continue
+            raw_date=value("enrollment_date")
+            try:
+                enrollment_date=parse_date(raw_date) if raw_date else None
+                if raw_date and enrollment_date is None: raise ValueError()
+            except (ValueError, TypeError):
+                try:
+                    enrollment_date=datetime.strptime(raw_date,"%d/%m/%Y").date() if raw_date else None
+                except ValueError:
+                    skipped_count+=1
+                    continue
+            status=value("status").lower() or "iscritto"
+            if status not in status_values:
+                skipped_count+=1
+                continue
+            db.add(models.Enrollment(edition_id=edition_id, student_id=student.id,
+                                     enrollment_date=enrollment_date, status=status))
+            existing_ids.add(student.id)
+            imported_count+=1
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(400, "Importazione non riuscita: verifica le iscrizioni duplicate")
+        return RedirectResponse(f"/editions/{edition_id}/enrollments?imported={imported_count}&skipped={skipped_count}", status_code=303)
+    finally:
+        await file.close()
+        db.close()
 
 
 @app.post("/editions/{edition_id}/enrollments")
