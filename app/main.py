@@ -1,4 +1,5 @@
 import os
+import math
 import secrets
 import hashlib
 import hmac
@@ -1325,7 +1326,7 @@ def create_expense(request: Request, description: str = Form(...), category: str
             value = float(amount.replace(",", "."))
         except (ValueError, AttributeError):
             raise HTTPException(status_code=400, detail="Importo non valido.")
-        if not clean_description or value <= 0 or value > 1000000000:
+        if not clean_description or not math.isfinite(value) or value <= 0 or value > 1000000000:
             raise HTTPException(status_code=400, detail="Inserisci una descrizione e un importo positivo valido.")
         parsed_date = parse_date(expense_date)
         selected_edition = int(edition_id) if edition_id.strip() else None
