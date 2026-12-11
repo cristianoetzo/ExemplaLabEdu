@@ -27,7 +27,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.25")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.26")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -887,13 +887,11 @@ def create_course(request: Request, code: str = Form(...), title: str = Form(...
         if user.role == "lettura": raise HTTPException(status_code=403)
         if status not in {"bozza", "attivo", "concluso", "sospeso"}: raise HTTPException(400, "Stato corso non valido")
         profile_id = regional_profile_id or None
+        if profile_id and not db.get(models.RegionalProfile, profile_id):
+            raise HTTPException(400, "Profilo di qualificazione non valido.")
         if category.strip().lower() == "corsi regione sardegna":
             if funding_type.strip().lower() not in {"autofinanziato", "finanziato"}:
                 raise HTTPException(400, "Per i corsi Regione Sardegna seleziona autofinanziato o finanziato.")
-            if profile_id and not db.get(models.RegionalProfile, profile_id):
-                raise HTTPException(400, "Profilo regionale non valido.")
-        else:
-            profile_id = None
         db.add(models.Course(code=code.strip().upper(), title=title.strip(), category=category.strip() or None,
             funding_type=funding_type.strip() or None, regional_profile_id=profile_id,
             total_hours=float(total_hours or 0), status=status, description=description.strip() or None))
@@ -916,13 +914,11 @@ def edit_course(request: Request, course_id: int, code: str = Form(...), title: 
         if not obj: raise HTTPException(404)
         if status not in {"bozza", "attivo", "concluso", "sospeso"}: raise HTTPException(400)
         profile_id = regional_profile_id or None
+        if profile_id and not db.get(models.RegionalProfile, profile_id):
+            raise HTTPException(400, "Profilo di qualificazione non valido.")
         if category.strip().lower() == "corsi regione sardegna":
             if funding_type.strip().lower() not in {"autofinanziato", "finanziato"}:
                 raise HTTPException(400, "Per i corsi Regione Sardegna seleziona autofinanziato o finanziato.")
-            if profile_id and not db.get(models.RegionalProfile, profile_id):
-                raise HTTPException(400, "Profilo regionale non valido.")
-        else:
-            profile_id = None
         obj.code=code.strip().upper(); obj.title=title.strip(); obj.category=category.strip() or None
         obj.funding_type=funding_type.strip() or None; obj.regional_profile_id=profile_id
         obj.total_hours=float(total_hours or 0); obj.status=status; obj.description=description.strip() or None
