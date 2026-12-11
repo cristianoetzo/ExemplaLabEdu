@@ -2527,9 +2527,27 @@ def build_reporting_data(db):
         candidates = db.scalars(
             select(models.ExamCandidate).where(models.ExamCandidate.exam_session_id.in_(session_ids))
         ).all() if session_ids else []
-        expenses = db.scalars(
-            select(models.Expense).where(models.Expense.edition_id == edition.id)
-        ).all()
+        expenses = db.scalars(select(models.Expense)).all()
+        expense_total = 0.0
+        for expense in expenses:
+            if not expense.is_annual:
+                if expense.edition_id == edition.id:
+                    expense_total += float(expense.amount or 0)
+                continue
+            anchor = db.get(models.CourseEdition, expense.edition_id) if expense.edition_id else None
+            if not anchor or anchor.course_id != edition.course_id or not expense.expense_date:
+                continue
+            purchase_date = expense.expense_date
+            try:
+                annual_end = purchase_date.replace(year=purchase_date.year + 1)
+            except ValueError:
+                annual_end = purchase_date.replace(year=purchase_date.year + 1, day=28)
+            if edition.start_date and edition.start_date <= annual_end and (edition.end_date is None or edition.end_date >= purchase_date):
+                peers = [candidate for candidate in editions if candidate.course_id == anchor.course_id
+                    and candidate.start_date and candidate.start_date <= annual_end
+                    and (candidate.end_date is None or candidate.end_date >= purchase_date)]
+                if peers:
+                    expense_total += float(expense.amount or 0) / len(peers)
         edition_rows.append({
             "edition": edition,
             "course": courses.get(edition.course_id),
@@ -2537,7 +2555,7 @@ def build_reporting_data(db):
             "lessons_count": len(lessons),
             "planned_hours": sum(float(x.planned_hours or 0) for x in lessons),
             "attended_hours": sum(float(x.hours_attended or 0) for x in attendance),
-            "expenses_total": sum(float(x.amount or 0) for x in expenses),
+            "expenses_total": expense_total,
             "exam_sessions": len(exam_sessions),
             "candidates": len(candidates),
             "eligible": sum(1 for x in candidates if x.outcome == "idoneo"),
