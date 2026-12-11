@@ -442,7 +442,7 @@ def _pdf_clean(value):
 def _pdf_field(text, label, stop_labels):
     lines = text.splitlines()
     label_re = re.compile(r"^\s*" + re.escape(label) + r"\s*(.*?)\s*$", re.I)
-    stops = [re.compile(r"^\s*" + re.escape(x) + r"\s*(?:$|\d|[nN°])", re.I) for x in stop_labels]
+    stops = [re.compile(r"^\s*" + re.escape(x) + r"(?:\s|$)", re.I) for x in stop_labels]
     for i, line in enumerate(lines):
         match = label_re.match(line)
         if not match:
@@ -788,7 +788,9 @@ def regional_repertory_page(request: Request, q: str = "", updated: int = -1, li
         profile_rows = []
         for profile in profiles:
             links = db.scalars(select(models.RegionalProfileADA).where(models.RegionalProfileADA.profile_id == profile.id)).all()
-            profile_rows.append({"profile": profile, "adas": links})
+            detail = db.get(models.RegionalProfileDetail, profile.id)
+            detail_data = json.loads(detail.data_json) if detail else None
+            profile_rows.append({"profile": profile, "adas": links, "detail": detail_data})
         total_profiles = db.scalar(select(func.count()).select_from(models.RegionalProfile)) or 0
         total_adas = db.scalar(select(func.count()).select_from(models.RegionalADA)) or 0
         ctx.update({"profiles": profile_rows, "q": q, "total_profiles": total_profiles,
