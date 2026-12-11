@@ -269,7 +269,7 @@ def edit_user(request: Request, user_id: int, full_name: str = Form(...),
         if new_password:
             target.password_hash = hash_password(new_password)
         db.commit()
-        if target.id == admin.id and not target.is_active:
+        if target.id == admin.id and target.role != "admin":
             request.session.clear()
             return RedirectResponse("/login", status_code=303)
         return RedirectResponse("/admin/users", status_code=303)
