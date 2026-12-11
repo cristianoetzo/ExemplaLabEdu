@@ -27,7 +27,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.35")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.37")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -39,6 +39,8 @@ SESSION_SECRET = secret_file.read_text().strip()
 Base.metadata.create_all(bind=engine)
 edition_columns = {column['name'] for column in inspect(engine).get_columns('course_editions')}
 with engine.begin() as connection:
+    if 'budget' not in edition_columns:
+        connection.execute(text('ALTER TABLE course_editions ADD COLUMN budget NUMERIC(12, 2) NOT NULL DEFAULT 0'))
     if 'public_price' not in edition_columns:
         connection.execute(text('ALTER TABLE course_editions ADD COLUMN public_price NUMERIC(10, 2) NOT NULL DEFAULT 0'))
     if 'classroom_hourly_cost' not in edition_columns:
@@ -2604,6 +2606,7 @@ def build_reporting_data(db):
             "planned_hours": sum(float(x.planned_hours or 0) for x in lessons),
             "attended_hours": sum(float(x.hours_attended or 0) for x in attendance),
             "expenses_total": expense_total,
+            "budget": float(edition.budget or 0),
             "exam_sessions": len(exam_sessions),
             "candidates": len(candidates),
             "eligible": sum(1 for x in candidates if x.outcome == "idoneo"),
@@ -2709,6 +2712,8 @@ def reporting_page(request: Request, edition_id: int = 0):
             "planned_hours": sum(x["planned_hours"] for x in rows),
             "attended_hours": sum(x["attended_hours"] for x in rows),
             "expenses": sum(x["expenses_total"] for x in rows),
+            "budget": sum(x["budget"] for x in rows),
+            "budget_remaining": sum(x["budget"] for x in rows) - sum(x["expenses_total"] for x in rows),
             "exams": sum(x["exam_sessions"] for x in rows),
         }
         ctx.update({
@@ -2812,7 +2817,7 @@ def save_reporting_personnel_costs(request: Request, edition_id: int,
 
 @app.post("/reporting/{edition_id}/economic-data")
 def save_reporting_economic_data(request: Request, edition_id: int,
-        public_price: str = Form("0"), classroom_hourly_cost: str = Form("0"),
+        budget: str = Form("0"), public_price: str = Form("0"), classroom_hourly_cost: str = Form("0"),
         laboratory_hourly_cost: str = Form("0"), reporting_method: str = Form("costi_reali"),
         ucs_unit_label: str = Form(""), ucs_unit_cost: str = Form("0"), ucs_quantity: str = Form("0"),
         flat_rate_percent: str = Form("0"), flat_rate_base: str = Form("0"), csrf: str = Form(...)):
@@ -2832,6 +2837,7 @@ def save_reporting_economic_data(request: Request, edition_id: int,
                 raise HTTPException(status_code=400, detail=f"{label}: inserisci un importo positivo valido.")
             return round(number, 2)
         course = db.get(models.Course, edition.course_id)
+        edition.budget = parse_amount(budget, "Budget")
         if course and (course.funding_type or "").strip().lower() == "autofinanziato":
             edition.public_price = parse_amount(public_price, "Prezzo al pubblico")
         else:
