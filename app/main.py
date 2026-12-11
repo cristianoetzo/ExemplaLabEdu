@@ -25,9 +25,10 @@ from sqlalchemy import select, func, inspect, text
 from sqlalchemy.exc import IntegrityError
 from .database import Base, engine, SessionLocal
 from . import models
+from .validation import parse_finite_number
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.37")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.38")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -1006,9 +1007,10 @@ def create_course_module(request: Request, course_id: int, title: str = Form(...
         if user.role == "lettura": raise HTTPException(403)
         course = db.get(models.Course, course_id)
         if not course: raise HTTPException(404)
-        try: hours = float(duration_hours or 0)
-        except ValueError: raise HTTPException(400, "Durata del modulo non valida.")
-        if hours <= 0 or hours > 10000: raise HTTPException(400, "La durata deve essere maggiore di zero.")
+        try:
+            hours = parse_finite_number(duration_hours, "Durata del modulo", minimum=0.01, maximum=10000)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
         regional = bool(course.regional_profile_id) or (course.category or "").strip().lower() == "corsi regione sardegna"
         ada = ada_code.strip() or None
         if regional:
@@ -1880,9 +1882,10 @@ def create_lesson(request: Request, edition_id: int = Form(...), lesson_date: st
         selected_teacher = int(teacher_id) if teacher_id.strip() else None
         if selected_teacher and not db.get(models.Teacher, selected_teacher):
             raise HTTPException(status_code=400, detail="Docente selezionato non valido.")
-        hours = float(planned_hours) if planned_hours.strip() else lesson_hours(start, end)
-        if hours <= 0 or hours > 24:
-            raise HTTPException(status_code=400, detail="Le ore previste devono essere maggiori di zero e non superiori a 24.")
+        try:
+            hours = parse_finite_number(planned_hours, "Ore previste", minimum=0.01, maximum=24) if planned_hours.strip() else lesson_hours(start, end)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         db.add(models.Lesson(
             edition_id=edition_id, lesson_date=parsed_date, start_time=start_time.strip(),
             end_time=end_time.strip(), subject=subject.strip() or None,
@@ -2050,11 +2053,9 @@ def save_lesson_attendance(request: Request, lesson_id: int,
             if status not in ATTENDANCE_STATUSES:
                 raise HTTPException(status_code=400, detail="Stato presenza non valido.")
             try:
-                hours = float((hours_attended[index] or "0").replace(",", "."))
-            except ValueError:
-                raise HTTPException(status_code=400, detail="Inserisci un numero valido di ore di presenza.")
-            if hours < 0 or hours > max_hours:
-                raise HTTPException(status_code=400, detail=f"Le ore di presenza devono essere comprese tra 0 e {max_hours:g}.")
+                hours = parse_finite_number(hours_attended[index], "Ore di presenza", minimum=0, maximum=max_hours)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"{exc} (massimo {max_hours:g} ore).")
             if status == "assente":
                 hours = 0
             elif status == "presente" and hours == 0:
@@ -2469,11 +2470,11 @@ def create_expense(request: Request, description: str = Form(...), category: str
         require_accounting_user(request, db)
         clean_description = description.strip()
         try:
-            value = float(amount.replace(",", "."))
-        except (ValueError, AttributeError):
-            raise HTTPException(status_code=400, detail="Importo non valido.")
-        if not clean_description or not math.isfinite(value) or value <= 0 or value > 1000000000:
-            raise HTTPException(status_code=400, detail="Inserisci una descrizione e un importo positivo valido.")
+            value = parse_finite_number(amount, "Importo", minimum=0.01, maximum=1000000000)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not clean_description:
+            raise HTTPException(status_code=400, detail="Inserisci una descrizione valida.")
         parsed_date = parse_date(expense_date)
         selected_edition = int(edition_id) if edition_id.strip() else None
         if selected_edition and not db.get(models.CourseEdition, selected_edition):
@@ -2504,12 +2505,12 @@ def edit_expense(request: Request, expense_id: int, description: str = Form(...)
         if not expense:
             raise HTTPException(status_code=404, detail="Costo non trovato.")
         try:
-            value = float(amount.replace(",", "."))
-        except (ValueError, AttributeError):
-            raise HTTPException(status_code=400, detail="Importo non valido.")
+            value = parse_finite_number(amount, "Importo", minimum=0.01, maximum=1000000000)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         clean_description = description.strip()
-        if not clean_description or value <= 0 or value > 1000000000:
-            raise HTTPException(status_code=400, detail="Inserisci una descrizione e un importo positivo valido.")
+        if not clean_description:
+            raise HTTPException(status_code=400, detail="Inserisci una descrizione valida.")
         selected_edition = int(edition_id) if edition_id.strip() else None
         if selected_edition and not db.get(models.CourseEdition, selected_edition):
             raise HTTPException(status_code=400, detail="Edizione selezionata non valida.")
@@ -2555,6 +2556,7 @@ def build_reporting_data(db):
     courses = {item.id: item for item in db.scalars(select(models.Course)).all()}
     students = {item.id: item for item in db.scalars(select(models.Student)).all()}
     edition_rows = []
+    all_expenses = db.scalars(select(models.Expense)).all()
     for edition in editions:
         lessons = db.scalars(
             select(models.Lesson).where(models.Lesson.edition_id == edition.id)
@@ -2574,9 +2576,8 @@ def build_reporting_data(db):
         candidates = db.scalars(
             select(models.ExamCandidate).where(models.ExamCandidate.exam_session_id.in_(session_ids))
         ).all() if session_ids else []
-        expenses = db.scalars(select(models.Expense)).all()
         expense_total = 0.0
-        for expense in expenses:
+        for expense in all_expenses:
             if not expense.is_annual:
                 if expense.edition_id == edition.id:
                     expense_total += float(expense.amount or 0)
@@ -2598,6 +2599,24 @@ def build_reporting_data(db):
                     base_cents, extra_cents = divmod(amount_cents, len(peers))
                     share_cents = base_cents + (1 if peers.index(edition) < extra_cents else 0)
                     expense_total += share_cents / 100
+        teacher_hours = {}
+        for lesson in lessons:
+            if lesson.teacher_id:
+                teacher_hours[lesson.teacher_id] = teacher_hours.get(lesson.teacher_id, 0.0) + float(lesson.planned_hours or 0)
+        teacher_costs = db.scalars(select(models.EditionTeacherCost).where(
+            models.EditionTeacherCost.edition_id == edition.id
+        )).all()
+        teacher_rates = {item.teacher_id: float(item.hourly_gross_cost or 0) for item in teacher_costs}
+        teacher_cost_total = sum(hours * teacher_rates.get(teacher_id, 0.0) for teacher_id, hours in teacher_hours.items())
+        admin_staff = db.scalars(select(models.EditionAdministrativeStaff).where(
+            models.EditionAdministrativeStaff.edition_id == edition.id
+        )).all()
+        admin_cost_total = sum(float(item.hours_committed or 0) * float(item.hourly_gross_cost or 0) for item in admin_staff)
+        planned_hours_total = sum(float(item.planned_hours or 0) for item in lessons)
+        facility_cost_total = planned_hours_total * (
+            float(edition.classroom_hourly_cost or 0) + float(edition.laboratory_hourly_cost or 0)
+        )
+        actual_cost_total = expense_total + teacher_cost_total + admin_cost_total + facility_cost_total
         edition_rows.append({
             "edition": edition,
             "course": courses.get(edition.course_id),
@@ -2606,6 +2625,10 @@ def build_reporting_data(db):
             "planned_hours": sum(float(x.planned_hours or 0) for x in lessons),
             "attended_hours": sum(float(x.hours_attended or 0) for x in attendance),
             "expenses_total": expense_total,
+            "teacher_cost_total": teacher_cost_total,
+            "admin_cost_total": admin_cost_total,
+            "facility_cost_total": facility_cost_total,
+            "actual_cost_total": actual_cost_total,
             "budget": float(edition.budget or 0),
             "exam_sessions": len(exam_sessions),
             "candidates": len(candidates),
@@ -2713,7 +2736,8 @@ def reporting_page(request: Request, edition_id: int = 0):
             "attended_hours": sum(x["attended_hours"] for x in rows),
             "expenses": sum(x["expenses_total"] for x in rows),
             "budget": sum(x["budget"] for x in rows),
-            "budget_remaining": sum(x["budget"] for x in rows) - sum(x["expenses_total"] for x in rows),
+            "costs_total": sum(x["actual_cost_total"] for x in rows),
+            "budget_remaining": sum(x["budget"] for x in rows) - sum(x["actual_cost_total"] for x in rows),
             "exams": sum(x["exam_sessions"] for x in rows),
         }
         ctx.update({
@@ -2767,12 +2791,9 @@ def save_reporting_personnel_costs(request: Request, edition_id: int,
             raise HTTPException(status_code=400, detail="Elenco docenti non valido. Ricarica la pagina.")
         def parse_nonnegative(value, label):
             try:
-                number = float((value or "0").replace(",", "."))
-            except (ValueError, AttributeError):
-                raise HTTPException(status_code=400, detail=f"{label}: valore numerico non valido.")
-            if not math.isfinite(number) or number < 0 or number > 1000000000:
-                raise HTTPException(status_code=400, detail=f"{label}: inserisci un valore positivo valido.")
-            return round(number, 2)
+                return parse_finite_number(value, label, minimum=0, maximum=1000000000)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
         teacher_values = [(tid, parse_nonnegative(rate, "Costo orario docente")) for tid, rate in zip(teacher_ids, teacher_rates)]
         if not (len(admin_staff_ids) == len(admin_hours) == len(admin_rates)):
             raise HTTPException(status_code=400, detail="Dati del personale amministrativo incompleti.")
@@ -2830,12 +2851,9 @@ def save_reporting_economic_data(request: Request, edition_id: int,
             raise HTTPException(status_code=404, detail="Edizione non trovata.")
         def parse_amount(value, label):
             try:
-                number = float((value or "0").replace(",", "."))
-            except (ValueError, AttributeError):
-                raise HTTPException(status_code=400, detail=f"{label}: valore numerico non valido.")
-            if not math.isfinite(number) or number < 0 or number > 1000000000:
-                raise HTTPException(status_code=400, detail=f"{label}: inserisci un importo positivo valido.")
-            return round(number, 2)
+                return parse_finite_number(value, label, minimum=0, maximum=1000000000)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
         course = db.get(models.Course, edition.course_id)
         edition.budget = parse_amount(budget, "Budget")
         if course and (course.funding_type or "").strip().lower() == "autofinanziato":
