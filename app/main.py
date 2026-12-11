@@ -443,8 +443,8 @@ def _pdf_field(text, label, stop_labels):
     lines = text.splitlines()
     label_re = re.compile(r"^\s*" + re.escape(label) + r"\s*(.*?)\s*$", re.I)
     stops = [re.compile(r"^\s*" + re.escape(x) + r"(?:\s|$)", re.I) for x in stop_labels]
-    for i, line in enumerate(lines):
-        match = label_re.match(line)
+    for i in range(len(lines) - 1, -1, -1):
+        match = label_re.match(lines[i])
         if not match:
             continue
         parts = [match.group(1)] if match.group(1) else []
