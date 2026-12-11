@@ -24,6 +24,8 @@ class Course(Base):
     total_hours = Column(Numeric(8, 2), default=0)
     status = Column(String(30), default="bozza", nullable=False)
     description = Column(Text)
+    regional_profile_id = Column(Integer, ForeignKey("regional_profiles.id"))
+    regional_profile = relationship("RegionalProfile")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     editions = relationship("CourseEdition", back_populates="course", cascade="all, delete-orphan")
 
@@ -144,3 +146,29 @@ class ExamCandidate(Base):
     notes = Column(Text)
     session = relationship("ExamSession", back_populates="candidates")
     student = relationship("Student")
+
+
+class RegionalProfile(Base):
+    __tablename__ = "regional_profiles"
+    id = Column(Integer, primary_key=True)
+    external_id = Column(String(100), unique=True, nullable=False, index=True)
+    title = Column(String(250), nullable=False, index=True)
+    description = Column(Text)
+    eqf = Column(String(30))
+    sep_code = Column(String(40))
+    source_region = Column(String(80), nullable=False, default="Sardegna")
+    updated_at = Column(DateTime(timezone=True), server_default=func.now())
+
+class RegionalADA(Base):
+    __tablename__ = "regional_adas"
+    code = Column(String(30), primary_key=True)
+    title = Column(String(250), nullable=False)
+
+class RegionalProfileADA(Base):
+    __tablename__ = "regional_profile_adas"
+    __table_args__ = (UniqueConstraint("profile_id", "ada_code", name="uq_regional_profile_ada"),)
+    id = Column(Integer, primary_key=True)
+    profile_id = Column(Integer, ForeignKey("regional_profiles.id", ondelete="CASCADE"), nullable=False, index=True)
+    ada_code = Column(String(30), ForeignKey("regional_adas.code"), nullable=False, index=True)
+    profile = relationship("RegionalProfile")
+    ada = relationship("RegionalADA")
