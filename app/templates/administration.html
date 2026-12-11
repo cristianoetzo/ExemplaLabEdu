@@ -41,7 +41,7 @@
   {% if expenses %}
   {% for item in expenses %}
   <article class="record-card">
-    <div class="record-head"><div><span class="eyebrow">{{ item.expense_date or 'Data non indicata' }} · {{ item.category or 'Senza categoria' }}</span><h3>{{ item.description }}</h3><p>{{ item.supplier or 'Fornitore non indicato' }}{% if item.edition_id %} · {{ courses[item.edition_id] if false else '' }}{% for e in editions if e.id == item.edition_id %} · Edizione {{ e.code }}{% endfor %}{% else %} · Costo generale{% endif %}</p></div><span class="pill">{{ "%.2f"|format(item.amount or 0) }} €</span></div>
+    <div class="record-head"><div><span class="eyebrow">{{ item.expense_date or 'Data non indicata' }} · {{ item.category or 'Senza categoria' }}</span><h3>{{ item.description }}</h3><p>{{ item.supplier or 'Fornitore non indicato' }}{% if item.edition_id %} {% for e in editions if e.id == item.edition_id %} · Edizione {{ e.code }}{% endfor %}{% else %} · Costo generale{% endif %}</p></div><span class="pill">{{ "%.2f"|format(item.amount or 0) }} €</span></div>
     {% if item.notes %}<p class="muted">{{ item.notes }}</p>{% endif %}
     {% if can_manage %}
     <details><summary>Modifica movimento</summary>
