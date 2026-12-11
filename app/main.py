@@ -27,7 +27,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.30")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.31")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -37,6 +37,10 @@ if not secret_file.exists():
         stream.write(secrets.token_urlsafe(48))
 SESSION_SECRET = secret_file.read_text().strip()
 Base.metadata.create_all(bind=engine)
+expense_columns = {column['name'] for column in inspect(engine).get_columns('expenses')}
+if 'is_annual' not in expense_columns:
+    with engine.begin() as connection:
+        connection.execute(text('ALTER TABLE expenses ADD COLUMN is_annual BOOLEAN NOT NULL DEFAULT 0'))
 course_columns = {column['name'] for column in inspect(engine).get_columns('courses')}
 if 'regional_profile_id' not in course_columns:
     with engine.begin() as connection:
@@ -2411,7 +2415,7 @@ def administration_page(request: Request, q: str = "", edition_id: int = 0):
 @app.post("/expenses")
 def create_expense(request: Request, description: str = Form(...), category: str = Form(""),
                    amount: str = Form(...), expense_date: str = Form(""), supplier: str = Form(""),
-                   edition_id: str = Form(""), notes: str = Form(""), csrf: str = Form(...)):
+                   edition_id: str = Form(""), notes: str = Form(""), is_annual: bool = Form(False), csrf: str = Form(...)):
     check_csrf(request, csrf)
     db = SessionLocal()
     try:
@@ -2427,9 +2431,11 @@ def create_expense(request: Request, description: str = Form(...), category: str
         selected_edition = int(edition_id) if edition_id.strip() else None
         if selected_edition and not db.get(models.CourseEdition, selected_edition):
             raise HTTPException(status_code=400, detail="Edizione selezionata non valida.")
+        if is_annual and (not selected_edition or not parsed_date):
+            raise HTTPException(status_code=400, detail="Annual cost requires a date and a course edition.")
         db.add(models.Expense(
             edition_id=selected_edition, description=clean_description[:250],
-            category=category.strip()[:100] or None, amount=value, expense_date=parsed_date,
+            category=category.strip()[:100] or None, amount=value, is_annual=is_annual, expense_date=parsed_date,
             supplier=supplier.strip()[:200] or None, notes=notes.strip() or None
         ))
         db.commit()
@@ -2442,7 +2448,7 @@ def create_expense(request: Request, description: str = Form(...), category: str
 def edit_expense(request: Request, expense_id: int, description: str = Form(...),
                  category: str = Form(""), amount: str = Form(...), expense_date: str = Form(""),
                  supplier: str = Form(""), edition_id: str = Form(""), notes: str = Form(""),
-                 csrf: str = Form(...)):
+                 is_annual: bool = Form(False), csrf: str = Form(...)):
     check_csrf(request, csrf)
     db = SessionLocal()
     try:
@@ -2460,11 +2466,15 @@ def edit_expense(request: Request, expense_id: int, description: str = Form(...)
         selected_edition = int(edition_id) if edition_id.strip() else None
         if selected_edition and not db.get(models.CourseEdition, selected_edition):
             raise HTTPException(status_code=400, detail="Edizione selezionata non valida.")
+        parsed_date = parse_date(expense_date)
+        if is_annual and (not selected_edition or not parsed_date):
+            raise HTTPException(status_code=400, detail="Annual cost requires a date and a course edition.")
+        expense.is_annual = is_annual
         expense.edition_id = selected_edition
         expense.description = clean_description[:250]
         expense.category = category.strip()[:100] or None
         expense.amount = value
-        expense.expense_date = parse_date(expense_date)
+        expense.expense_date = parsed_date
         expense.supplier = supplier.strip()[:200] or None
         expense.notes = notes.strip() or None
         db.commit()
