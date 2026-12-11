@@ -49,5 +49,5 @@ jobs:
           push: true
           platforms: linux/amd64,linux/arm64
           tags: |
-            ${{ env.IMAGE_NAME }}:1.0.38
+            ${{ env.IMAGE_NAME }}:1.0.39
             ${{ env.IMAGE_NAME }}:latest
