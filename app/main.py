@@ -27,7 +27,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.27")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.28")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -97,7 +97,7 @@ MODULE_WRITE_ACCESS = {
     "documents": {"admin", "coordinatore", "segreteria"},
     "exams": {"admin", "coordinatore", "segreteria"},
     "administration": {"admin", "amministrazione"},
-    "reporting": set(),
+    "reporting": {"admin", "coordinatore", "amministrazione"},
 }
 def module_for_path(path):
     if path.startswith(("/courses", "/editions", "/enrollments", "/regional-repertory")): return "courses"
@@ -2471,6 +2471,22 @@ def reporting_page(request: Request, edition_id: int = 0):
                         "late": metrics.get("late", 0),
                     })
             detail = next((x for x in rows if x["edition"].id == selected.id), None)
+            teacher_hours = {}
+            for lesson in lessons:
+                if lesson.teacher_id:
+                    teacher_hours[lesson.teacher_id] = teacher_hours.get(lesson.teacher_id, 0.0) + float(lesson.planned_hours or 0)
+            teacher_ids = sorted(teacher_hours)
+            teachers = db.scalars(select(models.Teacher).where(models.Teacher.id.in_(teacher_ids)).order_by(models.Teacher.last_name, models.Teacher.first_name)).all() if teacher_ids else []
+            teacher_costs = {item.teacher_id: item for item in db.scalars(select(models.EditionTeacherCost).where(models.EditionTeacherCost.edition_id == selected.id)).all()}
+            teacher_cost_rows = []
+            for teacher in teachers:
+                saved = teacher_costs.get(teacher.id)
+                hours = teacher_hours.get(teacher.id, 0.0)
+                rate = float(saved.hourly_gross_cost or 0) if saved else 0.0
+                teacher_cost_rows.append({"teacher": teacher, "hours": hours, "rate": rate, "total": hours * rate})
+            admin_staff = db.scalars(select(models.EditionAdministrativeStaff).where(models.EditionAdministrativeStaff.edition_id == selected.id).order_by(models.EditionAdministrativeStaff.id)).all()
+            teacher_cost_total = sum(item["total"] for item in teacher_cost_rows)
+            admin_cost_total = sum(float(item.hours_committed or 0) * float(item.hourly_gross_cost or 0) for item in admin_staff)
         totals = {
             "students": sum(x["active_students"] for x in rows),
             "lessons": sum(x["lessons_count"] for x in rows),
@@ -2482,8 +2498,60 @@ def reporting_page(request: Request, edition_id: int = 0):
         ctx.update({
             "editions": editions, "rows": rows, "totals": totals,
             "selected_edition": selected, "detail": detail, "student_rows": student_rows,
+            "teacher_cost_rows": teacher_cost_rows if selected else [], "admin_staff": admin_staff if selected else [],
+            "teacher_cost_total": teacher_cost_total if selected else 0, "admin_cost_total": admin_cost_total if selected else 0,
+            "personnel_cost_total": (teacher_cost_total + admin_cost_total) if selected else 0,
         })
         return templates.TemplateResponse("reporting.html", ctx)
+    finally:
+        db.close()
+
+
+@app.post("/reporting/{edition_id}/personnel-costs")
+def save_reporting_personnel_costs(request: Request, edition_id: int,
+        teacher_ids: list[int] = Form([]), teacher_rates: list[str] = Form([]),
+        admin_names: list[str] = Form([]), admin_hours: list[str] = Form([]),
+        admin_rates: list[str] = Form([]), csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        require_user(request, db)
+        if not db.get(models.CourseEdition, edition_id):
+            raise HTTPException(status_code=404, detail="Edizione non trovata.")
+        lessons = db.scalars(select(models.Lesson).where(models.Lesson.edition_id == edition_id)).all()
+        allowed_teacher_ids = {item.teacher_id for item in lessons if item.teacher_id}
+        if len(teacher_ids) != len(teacher_rates) or any(tid not in allowed_teacher_ids for tid in teacher_ids):
+            raise HTTPException(status_code=400, detail="Elenco docenti non valido. Ricarica la pagina.")
+        def parse_nonnegative(value, label):
+            try:
+                number = float((value or "0").replace(",", "."))
+            except (ValueError, AttributeError):
+                raise HTTPException(status_code=400, detail=f"{label}: valore numerico non valido.")
+            if not math.isfinite(number) or number < 0 or number > 1000000000:
+                raise HTTPException(status_code=400, detail=f"{label}: inserisci un valore positivo valido.")
+            return round(number, 2)
+        teacher_values = [(tid, parse_nonnegative(rate, "Costo orario docente")) for tid, rate in zip(teacher_ids, teacher_rates)]
+        if not (len(admin_names) == len(admin_hours) == len(admin_rates)):
+            raise HTTPException(status_code=400, detail="Dati del personale amministrativo incompleti.")
+        staff_values = []
+        for name, hours, rate in zip(admin_names, admin_hours, admin_rates):
+            clean_name = name.strip()
+            if not clean_name:
+                if hours.strip() or rate.strip():
+                    raise HTTPException(status_code=400, detail="Inserisci il nominativo del personale amministrativo.")
+                continue
+            staff_values.append((clean_name[:160], parse_nonnegative(hours, "Ore impegnate"), parse_nonnegative(rate, "Costo orario amministrativo")))
+        db.query(models.EditionTeacherCost).filter_by(edition_id=edition_id).delete(synchronize_session=False)
+        db.query(models.EditionAdministrativeStaff).filter_by(edition_id=edition_id).delete(synchronize_session=False)
+        for teacher_id, rate in teacher_values:
+            db.add(models.EditionTeacherCost(edition_id=edition_id, teacher_id=teacher_id, hourly_gross_cost=rate))
+        for name, hours, rate in staff_values:
+            db.add(models.EditionAdministrativeStaff(edition_id=edition_id, full_name=name, hours_committed=hours, hourly_gross_cost=rate))
+        db.commit()
+        return RedirectResponse(f"/reporting?edition_id={edition_id}#personale", status_code=303)
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
