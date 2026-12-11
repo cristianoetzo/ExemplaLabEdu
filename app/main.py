@@ -27,7 +27,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.31")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.32")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -41,6 +41,10 @@ expense_columns = {column['name'] for column in inspect(engine).get_columns('exp
 if 'is_annual' not in expense_columns:
     with engine.begin() as connection:
         connection.execute(text('ALTER TABLE expenses ADD COLUMN is_annual BOOLEAN NOT NULL DEFAULT 0'))
+admin_staff_columns = {column['name'] for column in inspect(engine).get_columns('edition_administrative_staff')}
+if 'staff_member_id' not in admin_staff_columns:
+    with engine.begin() as connection:
+        connection.execute(text('ALTER TABLE edition_administrative_staff ADD COLUMN staff_member_id INTEGER REFERENCES staff_members(id)'))
 course_columns = {column['name'] for column in inspect(engine).get_columns('courses')}
 if 'regional_profile_id' not in course_columns:
     with engine.begin() as connection:
@@ -2631,6 +2635,11 @@ def reporting_page(request: Request, edition_id: int = 0):
                 rate = float(saved.hourly_gross_cost or 0) if saved else 0.0
                 teacher_cost_rows.append({"teacher": teacher, "hours": hours, "rate": rate, "total": hours * rate})
             admin_staff = db.scalars(select(models.EditionAdministrativeStaff).where(models.EditionAdministrativeStaff.edition_id == selected.id).order_by(models.EditionAdministrativeStaff.id)).all()
+            staff_members = db.scalars(select(models.StaffMember).order_by(models.StaffMember.last_name, models.StaffMember.first_name)).all()
+            staff_by_name = {(f"{person.first_name} {person.last_name}").strip().casefold(): person.id for person in staff_members}
+            for admin_item in admin_staff:
+                if not admin_item.staff_member_id:
+                    admin_item.staff_member_id = staff_by_name.get((admin_item.full_name or "").strip().casefold())
             teacher_cost_total = sum(item["total"] for item in teacher_cost_rows)
             admin_cost_total = sum(float(item.hours_committed or 0) * float(item.hourly_gross_cost or 0) for item in admin_staff)
         totals = {
@@ -2644,7 +2653,7 @@ def reporting_page(request: Request, edition_id: int = 0):
         ctx.update({
             "editions": editions, "rows": rows, "totals": totals,
             "selected_edition": selected, "detail": detail, "student_rows": student_rows,
-            "teacher_cost_rows": teacher_cost_rows if selected else [], "admin_staff": admin_staff if selected else [],
+            "teacher_cost_rows": teacher_cost_rows if selected else [], "admin_staff": admin_staff if selected else [], "staff_members": staff_members if selected else [],
             "teacher_cost_total": teacher_cost_total if selected else 0, "admin_cost_total": admin_cost_total if selected else 0,
             "personnel_cost_total": (teacher_cost_total + admin_cost_total) if selected else 0,
         })
@@ -2656,7 +2665,7 @@ def reporting_page(request: Request, edition_id: int = 0):
 @app.post("/reporting/{edition_id}/personnel-costs")
 def save_reporting_personnel_costs(request: Request, edition_id: int,
         teacher_ids: list[int] = Form([]), teacher_rates: list[str] = Form([]),
-        admin_names: list[str] = Form([]), admin_hours: list[str] = Form([]),
+        admin_staff_ids: list[str] = Form([]), admin_hours: list[str] = Form([]),
         admin_rates: list[str] = Form([]), csrf: str = Form(...)):
     check_csrf(request, csrf)
     db = SessionLocal()
@@ -2677,20 +2686,38 @@ def save_reporting_personnel_costs(request: Request, edition_id: int,
                 raise HTTPException(status_code=400, detail=f"{label}: inserisci un valore positivo valido.")
             return round(number, 2)
         teacher_values = [(tid, parse_nonnegative(rate, "Costo orario docente")) for tid, rate in zip(teacher_ids, teacher_rates)]
-        if not (len(admin_names) == len(admin_hours) == len(admin_rates)):
+        if not (len(admin_staff_ids) == len(admin_hours) == len(admin_rates)):
             raise HTTPException(status_code=400, detail="Dati del personale amministrativo incompleti.")
         staff_values = []
-        for name, hours, rate in zip(admin_names, admin_hours, admin_rates):
-            clean_name = name.strip()
-            if not clean_name:
+        selected_staff_ids = set()
+        for staff_value, hours, rate in zip(admin_staff_ids, admin_hours, admin_rates):
+            value = (staff_value or "").strip()
+            if not value:
                 continue
-            staff_values.append((clean_name[:160], parse_nonnegative(hours, "Ore impegnate"), parse_nonnegative(rate, "Costo orario amministrativo")))
+            if value.startswith("legacy:"):
+                full_name = value[len("legacy:"):].strip()[:160]
+                if not full_name:
+                    continue
+                staff_values.append((None, full_name, parse_nonnegative(hours, "Ore impegnate"), parse_nonnegative(rate, "Costo orario amministrativo")))
+                continue
+            try:
+                staff_id = int(value)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Selezione del personale amministrativo non valida.")
+            person = db.get(models.StaffMember, staff_id)
+            if not person:
+                raise HTTPException(status_code=400, detail="Una persona selezionata non esiste più nella Gestione del personale.")
+            if staff_id in selected_staff_ids:
+                raise HTTPException(status_code=400, detail="La stessa persona non può essere inserita più volte nella stessa edizione.")
+            selected_staff_ids.add(staff_id)
+            full_name = f"{person.first_name} {person.last_name}".strip()
+            staff_values.append((staff_id, full_name, parse_nonnegative(hours, "Ore impegnate"), parse_nonnegative(rate, "Costo orario amministrativo")))
         db.query(models.EditionTeacherCost).filter_by(edition_id=edition_id).delete(synchronize_session=False)
         db.query(models.EditionAdministrativeStaff).filter_by(edition_id=edition_id).delete(synchronize_session=False)
         for teacher_id, rate in teacher_values:
             db.add(models.EditionTeacherCost(edition_id=edition_id, teacher_id=teacher_id, hourly_gross_cost=rate))
-        for name, hours, rate in staff_values:
-            db.add(models.EditionAdministrativeStaff(edition_id=edition_id, full_name=name, hours_committed=hours, hourly_gross_cost=rate))
+        for staff_id, name, hours, rate in staff_values:
+            db.add(models.EditionAdministrativeStaff(edition_id=edition_id, staff_member_id=staff_id, full_name=name, hours_committed=hours, hourly_gross_cost=rate))
         db.commit()
         return RedirectResponse(f"/reporting?edition_id={edition_id}#personale", status_code=303)
     except Exception:
