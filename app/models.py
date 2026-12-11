@@ -139,6 +139,7 @@ class Expense(Base):
     description = Column(String(250), nullable=False)
     category = Column(String(100))
     amount = Column(Numeric(12, 2), nullable=False, default=0)
+    is_annual = Column(Boolean, nullable=False, default=False)
     expense_date = Column(Date)
     supplier = Column(String(200))
     notes = Column(Text)
