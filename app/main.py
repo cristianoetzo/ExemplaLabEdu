@@ -21,7 +21,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.13")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.14")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -904,6 +904,40 @@ def lesson_attendance_page(request: Request, lesson_id: int):
             "attendance_statuses": ATTENDANCE_STATUSES
         })
         return templates.TemplateResponse("attendance.html", ctx)
+    finally:
+        db.close()
+
+
+@app.get("/lessons/{lesson_id}/attendance/print", response_class=HTMLResponse)
+def print_lesson_attendance(request: Request, lesson_id: int):
+    db = SessionLocal()
+    try:
+        ctx = module_context(request, db, "Stampa registro presenze")
+        if ctx is None:
+            return RedirectResponse("/login", status_code=303)
+        lesson = db.get(models.Lesson, lesson_id)
+        if not lesson:
+            raise HTTPException(status_code=404, detail="Lezione non trovata.")
+        edition = db.get(models.CourseEdition, lesson.edition_id)
+        course = db.get(models.Course, edition.course_id) if edition else None
+        enrollments = db.scalars(
+            select(models.Enrollment)
+            .where(models.Enrollment.edition_id == lesson.edition_id)
+            .order_by(models.Enrollment.id)
+        ).all()
+        students = [e.student for e in enrollments
+                    if e.status not in {"ritirato", "escluso"} and e.student]
+        existing = db.scalars(
+            select(models.Attendance).where(models.Attendance.lesson_id == lesson_id)
+        ).all()
+        attendance_map = {a.student_id: a for a in existing}
+        ctx.update({
+            "lesson": lesson, "edition": edition, "course": course,
+            "teacher": db.get(models.Teacher, lesson.teacher_id) if lesson.teacher_id else None,
+            "students": students, "attendance_map": attendance_map,
+            "attendance_statuses": ATTENDANCE_STATUSES
+        })
+        return templates.TemplateResponse("attendance_print.html", ctx)
     finally:
         db.close()
 
