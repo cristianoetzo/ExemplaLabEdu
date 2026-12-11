@@ -79,6 +79,16 @@ MODULE_ROLE_ACCESS = {
     "administration": {"admin", "amministrazione", "lettura"},
     "reporting": {"admin", "coordinatore", "amministrazione", "lettura"},
 }
+MODULE_WRITE_ACCESS = {
+    "courses": {"admin", "coordinatore", "segreteria"},
+    "students": {"admin", "coordinatore", "segreteria"},
+    "teachers": {"admin", "coordinatore", "segreteria"},
+    "lessons": {"admin", "coordinatore", "segreteria"},
+    "documents": {"admin", "coordinatore", "segreteria"},
+    "exams": {"admin", "coordinatore", "segreteria"},
+    "administration": {"admin", "amministrazione"},
+    "reporting": set(),
+}
 def module_for_path(path):
     if path.startswith(("/courses", "/editions", "/enrollments")): return "courses"
     if path.startswith("/students"): return "students"
@@ -103,8 +113,15 @@ def authorize_request(request, user):
     module = module_for_path(path)
     if module and not can_access_module(user, module):
         raise HTTPException(status_code=403, detail="Non disponi dei permessi per questo modulo")
-    if request.method == "POST" and user.role == "lettura":
-        raise HTTPException(status_code=403, detail="Il profilo è in sola lettura")
+    if request.method == "POST":
+        allowed_writers = MODULE_WRITE_ACCESS.get(module, set()) if module else set()
+        # I docenti possono compilare il registro presenze, ma non modificare la pianificazione.
+        if module == "lessons" and path.endswith("/attendance"):
+            allowed_writers = {"admin", "coordinatore", "segreteria", "docente"}
+        if module and user.role not in allowed_writers:
+            raise HTTPException(status_code=403, detail="Non disponi dei permessi per modificare questo modulo")
+        if not module and user.role == "lettura":
+            raise HTTPException(status_code=403, detail="Il profilo è in sola lettura")
     return user
 
 def require_user(request: Request, db):
