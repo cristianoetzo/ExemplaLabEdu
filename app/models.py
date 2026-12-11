@@ -14,6 +14,18 @@ class User(Base):
     is_active = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
+class StaffMember(Base):
+    __tablename__ = "staff_members"
+    id = Column(Integer, primary_key=True)
+    first_name = Column(String(100), nullable=False)
+    last_name = Column(String(100), nullable=False, index=True)
+    tax_code = Column(String(16), unique=True, index=True)
+    email = Column(String(200))
+    phone = Column(String(40))
+    role_primary = Column(String(100), nullable=False)
+    role_secondary = Column(String(100))
+
+
 class Course(Base):
     __tablename__ = "courses"
     id = Column(Integer, primary_key=True)
@@ -25,7 +37,9 @@ class Course(Base):
     status = Column(String(30), default="bozza", nullable=False)
     description = Column(Text)
     regional_profile_id = Column(Integer, ForeignKey("regional_profiles.id"))
+    tutor_staff_id = Column(Integer, ForeignKey("staff_members.id"))
     regional_profile = relationship("RegionalProfile")
+    tutor = relationship("StaffMember", foreign_keys=[tutor_staff_id])
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     editions = relationship("CourseEdition", back_populates="course", cascade="all, delete-orphan")
     modules = relationship("CourseModule", back_populates="course", cascade="all, delete-orphan", order_by="CourseModule.position, CourseModule.id")
