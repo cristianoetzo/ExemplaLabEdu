@@ -27,7 +27,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.26")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.27")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -943,7 +943,7 @@ def create_course_module(request: Request, course_id: int, title: str = Form(...
         try: hours = float(duration_hours or 0)
         except ValueError: raise HTTPException(400, "Durata del modulo non valida.")
         if hours <= 0 or hours > 10000: raise HTTPException(400, "La durata deve essere maggiore di zero.")
-        regional = (course.category or "").strip().lower() == "corsi regione sardegna"
+        regional = bool(course.regional_profile_id) or (course.category or "").strip().lower() == "corsi regione sardegna"
         ada = ada_code.strip() or None
         if regional:
             if not course.regional_profile_id:
