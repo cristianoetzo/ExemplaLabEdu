@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="it">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Amministrazione · ExemplaLabEdu</title><link rel="stylesheet" href="/static/style.css"></head>
+<body><div class="layout">
+<aside class="sidebar">
+  <div class="brand"><img class="brand-logo" src="/branding/logo" alt="Logo aziendale" onload="this.nextElementSibling.style.display='none'" onerror="this.remove()"><span class="brand-mark">E</span><div><strong>Exempla Lab</strong><small>EDU · Gestionale</small></div></div>
+  <div class="nav-label">GESTIONE</div>
+  <a href="/">▦ &nbsp; Dashboard</a><a href="/courses">▤ &nbsp; Corsi ed edizioni</a><a href="/students">♙ &nbsp; Allievi</a><a href="/teachers">♧ &nbsp; Docenti</a><a href="/lessons">▦ &nbsp; Calendario e lezioni</a><a href="/lessons">✓ &nbsp; Registro presenze</a><a href="/documents">▣ &nbsp; Documenti</a>
+  <div class="nav-label">GESTIONE OPERATIVA</div><a href="/exams">◇ &nbsp; Esami</a><a class="active" href="/administration">€ &nbsp; Amministrazione</a><a href="#">▥ &nbsp; Rendicontazione</a>
+  <div class="nav-bottom"><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="nav-logout" type="submit">⇥ &nbsp; Esci</button></form><small>Versione {{ version }}</small></div>
+</aside>
+<main class="content">
+<header><div><span class="eyebrow">AREA AMMINISTRATIVA</span><h1>Amministrazione</h1><p>Registra e controlla i costi sostenuti per ogni edizione formativa.</p></div><div class="avatar">{{ user.full_name[:2]|upper }}</div></header>
+<section class="stats admin-stats">
+  <article><span>Costi visualizzati</span><strong class="stat-text">{{ "%.2f"|format(total) }} €</strong><small>Totale dei movimenti filtrati</small></article>
+  <article><span>Movimenti</span><strong>{{ expenses|length }}</strong><small>Registrazioni presenti</small></article>
+  <article><span>Categorie</span><strong>{{ category_totals|length }}</strong><small>Categorie utilizzate</small></article>
+  <article><span>Edizioni</span><strong>{{ editions|length }}</strong><small>Edizioni disponibili</small></article>
+</section>
+{% if can_manage %}
+<section class="panel">
+  <div class="panel-head"><div><h3>Registra un costo</h3><p>Associa la spesa a un'edizione oppure registrala come costo generale.</p></div></div>
+  <form class="data-form" method="post" action="/expenses"><input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="wide">Descrizione<input name="description" required maxlength="250" placeholder="Es. materiale didattico"></label>
+    <label>Importo (€)<input name="amount" type="number" min="0.01" max="1000000000" step="0.01" required placeholder="0,00"></label>
+    <label>Data<input name="expense_date" type="date"></label>
+    <label>Categoria<input name="category" maxlength="100" placeholder="Docenze, materiali, affitto..."></label>
+    <label>Fornitore / beneficiario<input name="supplier" maxlength="200" placeholder="Nome fornitore"></label>
+    <label class="wide">Edizione<select name="edition_id"><option value="">Costo generale (non associato)</option>{% for e in editions %}<option value="{{ e.id }}">{{ e.code }} · {{ courses[e.course_id].title if e.course_id in courses else 'Corso' }}</option>{% endfor %}</select></label>
+    <label class="wide">Note<textarea name="notes" rows="2"></textarea></label>
+    <button type="submit">Salva costo</button>
+  </form>
+</section>
+{% else %}
+<div class="notice warning">Accesso in sola consultazione. Per inserire o modificare costi è necessario il ruolo Amministrazione o Amministratore.</div>
+{% endif %}
+<section class="panel users-panel">
+  <div class="panel-head"><div><h3>Registro costi</h3><p>{{ expenses|length }} movimenti · totale {{ "%.2f"|format(total) }} €</p></div>
+    <form method="get" class="search-form"><input name="q" value="{{ q }}" placeholder="Descrizione, fornitore, categoria"><select name="edition_id"><option value="0">Tutte le edizioni</option>{% for e in editions %}<option value="{{ e.id }}" {% if selected_edition_id == e.id %}selected{% endif %}>{{ e.code }}</option>{% endfor %}</select><button class="secondary">Filtra</button></form>
+  </div>
+  {% if expenses %}
+  {% for item in expenses %}
+  <article class="record-card">
+    <div class="record-head"><div><span class="eyebrow">{{ item.expense_date or 'Data non indicata' }} · {{ item.category or 'Senza categoria' }}</span><h3>{{ item.description }}</h3><p>{{ item.supplier or 'Fornitore non indicato' }}{% if item.edition_id %} · {{ courses[item.edition_id] if false else '' }}{% for e in editions if e.id == item.edition_id %} · Edizione {{ e.code }}{% endfor %}{% else %} · Costo generale{% endif %}</p></div><span class="pill">{{ "%.2f"|format(item.amount or 0) }} €</span></div>
+    {% if item.notes %}<p class="muted">{{ item.notes }}</p>{% endif %}
+    {% if can_manage %}
+    <details><summary>Modifica movimento</summary>
+      <form class="data-form compact" method="post" action="/expenses/{{ item.id }}/edit"><input type="hidden" name="csrf" value="{{ csrf }}">
+        <label class="wide">Descrizione<input name="description" required maxlength="250" value="{{ item.description }}"></label>
+        <label>Importo (€)<input name="amount" type="number" min="0.01" step="0.01" required value="{{ item.amount }}"></label>
+        <label>Data<input name="expense_date" type="date" value="{{ item.expense_date or '' }}"></label>
+        <label>Categoria<input name="category" maxlength="100" value="{{ item.category or '' }}"></label>
+        <label>Fornitore / beneficiario<input name="supplier" maxlength="200" value="{{ item.supplier or '' }}"></label>
+        <label class="wide">Edizione<select name="edition_id"><option value="">Costo generale</option>{% for e in editions %}<option value="{{ e.id }}" {% if item.edition_id == e.id %}selected{% endif %}>{{ e.code }} · {{ courses[e.course_id].title if e.course_id in courses else 'Corso' }}</option>{% endfor %}</select></label>
+        <label class="wide">Note<textarea name="notes" rows="2">{{ item.notes or '' }}</textarea></label><button>Salva modifiche</button>
+      </form>
+      <form method="post" action="/expenses/{{ item.id }}/delete" onsubmit="return confirm('Eliminare questo movimento?')"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger-button" type="submit">Elimina costo</button></form>
+    </details>
+    {% endif %}
+  </article>
+  {% endfor %}
+  {% else %}<p class="muted">Nessun costo trovato. Registra il primo movimento dal modulo qui sopra.</p>{% endif %}
+</section>
+{% if category_totals %}<section class="panel users-panel"><div class="panel-head"><div><h3>Riepilogo per categoria</h3><p>Somma dei costi attualmente visualizzati.</p></div></div><div class="table-wrap"><table><thead><tr><th>Categoria</th><th>Totale</th></tr></thead><tbody>{% for category, value in category_totals %}<tr><td>{{ category }}</td><td>{{ "%.2f"|format(value) }} €</td></tr>{% endfor %}</tbody></table></div></section>{% endif %}
+<footer>ExemplaLabEdu · Versione {{ version }}</footer>
+</main></div></body></html>
