@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Date, DateTime, ForeignKey, Text, Numeric, Boolean, UniqueConstraint
+from sqlalchemy import Column, Integer, String, Date, DateTime, ForeignKey, Text, Numeric, Boolean, UniqueConstraint, Table
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from .database import Base
@@ -28,6 +28,7 @@ class Course(Base):
     regional_profile = relationship("RegionalProfile")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     editions = relationship("CourseEdition", back_populates="course", cascade="all, delete-orphan")
+    modules = relationship("CourseModule", back_populates="course", cascade="all, delete-orphan", order_by="CourseModule.position, CourseModule.id")
 
 class CourseEdition(Base):
     __tablename__ = "course_editions"
@@ -181,3 +182,23 @@ class RegionalProfileDetail(Base):
     source_filename = Column(String(250))
     imported_at = Column(DateTime(timezone=True), server_default=func.now())
     profile = relationship("RegionalProfile")
+
+
+course_module_teachers = Table(
+    "course_module_teachers", Base.metadata,
+    Column("module_id", Integer, ForeignKey("course_modules.id", ondelete="CASCADE"), primary_key=True),
+    Column("teacher_id", Integer, ForeignKey("teachers.id", ondelete="CASCADE"), primary_key=True),
+)
+
+class CourseModule(Base):
+    __tablename__ = "course_modules"
+    id = Column(Integer, primary_key=True)
+    course_id = Column(Integer, ForeignKey("courses.id", ondelete="CASCADE"), nullable=False, index=True)
+    title = Column(String(200), nullable=False)
+    description = Column(Text)
+    duration_hours = Column(Numeric(8, 2), nullable=False, default=0)
+    ada_code = Column(String(30), ForeignKey("regional_adas.code"))
+    position = Column(Integer, nullable=False, default=0)
+    course = relationship("Course", back_populates="modules")
+    teachers = relationship("Teacher", secondary=course_module_teachers, order_by="Teacher.last_name, Teacher.first_name")
+    ada = relationship("RegionalADA")
