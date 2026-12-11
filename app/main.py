@@ -27,7 +27,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.34")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.35")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -65,6 +65,13 @@ admin_staff_columns = {column['name'] for column in inspect(engine).get_columns(
 if 'staff_member_id' not in admin_staff_columns:
     with engine.begin() as connection:
         connection.execute(text('ALTER TABLE edition_administrative_staff ADD COLUMN staff_member_id INTEGER REFERENCES staff_members(id)'))
+course_columns = {column['name'] for column in inspect(engine).get_columns('courses')}
+if 'cup' not in course_columns or 'local_code' not in course_columns:
+    with engine.begin() as connection:
+        if 'cup' not in course_columns:
+            connection.execute(text('ALTER TABLE courses ADD COLUMN cup VARCHAR(15)'))
+        if 'local_code' not in course_columns:
+            connection.execute(text('ALTER TABLE courses ADD COLUMN local_code VARCHAR(80)'))
 course_columns = {column['name'] for column in inspect(engine).get_columns('courses')}
 if 'regional_profile_id' not in course_columns:
     with engine.begin() as connection:
@@ -916,7 +923,8 @@ def courses_page(request: Request, q: str = ""):
 
 @app.post("/courses")
 def create_course(request: Request, code: str = Form(...), title: str = Form(...), category: str = Form(""),
-                  funding_type: str = Form(""), regional_profile_id: int = Form(0), total_hours: str = Form("0"), status: str = Form("bozza"),
+                  funding_type: str = Form(""), cup: str = Form(""), local_code: str = Form(""),
+                  regional_profile_id: int = Form(0), total_hours: str = Form("0"), status: str = Form("bozza"),
                   description: str = Form(""), tutor_staff_id: int = Form(0), csrf: str = Form(...)):
     check_csrf(request, csrf); db = SessionLocal()
     try:
@@ -932,9 +940,15 @@ def create_course(request: Request, code: str = Form(...), title: str = Form(...
         if category.strip().lower() == "corsi regione sardegna":
             if funding_type.strip().lower() not in {"autofinanziato", "finanziato"}:
                 raise HTTPException(400, "Per i corsi Regione Sardegna seleziona autofinanziato o finanziato.")
+        regional_funded = category.strip().lower() == "corsi regione sardegna" and funding_type.strip().lower() == "finanziato"
+        clean_cup = (cup or "").strip().upper() if regional_funded else None
+        if clean_cup and (len(clean_cup) != 15 or not clean_cup.isalnum()):
+            raise HTTPException(400, "Il CUP deve contenere 15 caratteri alfanumerici.")
+        clean_local_code = (local_code or "").strip()[:80] if regional_funded else None
         db.add(models.Course(code=code.strip().upper(), title=title.strip(), category=category.strip() or None,
-            funding_type=funding_type.strip() or None, regional_profile_id=profile_id,
-            total_hours=float(total_hours or 0), status=status, description=description.strip() or None, tutor_staff_id=tutor.id))
+            funding_type=funding_type.strip() or None, cup=clean_cup or None, local_code=clean_local_code or None,
+            regional_profile_id=profile_id, total_hours=float(total_hours or 0), status=status,
+            description=description.strip() or None, tutor_staff_id=tutor.id))
         db.commit()
         return RedirectResponse("/courses", status_code=303)
     except IntegrityError:
@@ -944,7 +958,8 @@ def create_course(request: Request, code: str = Form(...), title: str = Form(...
 
 @app.post("/courses/{course_id}/edit")
 def edit_course(request: Request, course_id: int, code: str = Form(...), title: str = Form(...), category: str = Form(""),
-                funding_type: str = Form(""), regional_profile_id: int = Form(0), total_hours: str = Form("0"), status: str = Form("bozza"),
+                funding_type: str = Form(""), cup: str = Form(""), local_code: str = Form(""),
+                regional_profile_id: int = Form(0), total_hours: str = Form("0"), status: str = Form("bozza"),
                 description: str = Form(""), tutor_staff_id: int = Form(0), csrf: str = Form(...)):
     check_csrf(request, csrf); db = SessionLocal()
     try:
@@ -962,8 +977,14 @@ def edit_course(request: Request, course_id: int, code: str = Form(...), title: 
         if category.strip().lower() == "corsi regione sardegna":
             if funding_type.strip().lower() not in {"autofinanziato", "finanziato"}:
                 raise HTTPException(400, "Per i corsi Regione Sardegna seleziona autofinanziato o finanziato.")
+        regional_funded = category.strip().lower() == "corsi regione sardegna" and funding_type.strip().lower() == "finanziato"
+        clean_cup = (cup or "").strip().upper() if regional_funded else None
+        if clean_cup and (len(clean_cup) != 15 or not clean_cup.isalnum()):
+            raise HTTPException(400, "Il CUP deve contenere 15 caratteri alfanumerici.")
+        clean_local_code = (local_code or "").strip()[:80] if regional_funded else None
         obj.code=code.strip().upper(); obj.title=title.strip(); obj.category=category.strip() or None
-        obj.funding_type=funding_type.strip() or None; obj.regional_profile_id=profile_id
+        obj.funding_type=funding_type.strip() or None; obj.cup=clean_cup or None; obj.local_code=clean_local_code or None
+        obj.regional_profile_id=profile_id
         obj.total_hours=float(total_hours or 0); obj.status=status; obj.description=description.strip() or None; obj.tutor_staff_id=tutor.id
         db.commit(); return RedirectResponse("/courses", status_code=303)
     except IntegrityError:
