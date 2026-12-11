@@ -1470,7 +1470,7 @@ async def import_edition_enrollments_csv(request: Request, edition_id: int,
                 continue
             raw_date=value("enrollment_date")
             try:
-                enrollment_date=parse_date(raw_date) if raw_date else None
+                enrollment_date=parse_date(raw_date) if raw_date else date.today()
                 if raw_date and enrollment_date is None: raise ValueError()
             except (ValueError, TypeError):
                 try:
@@ -1508,7 +1508,7 @@ def create_enrollment(request: Request, edition_id: int, student_id: int = Form(
         if status not in {"iscritto", "ammesso", "ritirato", "completato", "escluso"}: raise HTTPException(400)
         existing=db.scalar(select(models.Enrollment).where(models.Enrollment.edition_id==edition_id, models.Enrollment.student_id==student_id))
         if existing: raise HTTPException(400, "Allievo già iscritto a questa edizione")
-        db.add(models.Enrollment(edition_id=edition_id, student_id=student_id, enrollment_date=parse_date(enrollment_date), status=status))
+        db.add(models.Enrollment(edition_id=edition_id, student_id=student_id, enrollment_date=parse_date(enrollment_date) or date.today(), status=status))
         db.commit(); return RedirectResponse(f"/editions/{edition_id}/enrollments", status_code=303)
     finally: db.close()
 
