@@ -27,7 +27,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.32")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.33")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -37,6 +37,14 @@ if not secret_file.exists():
         stream.write(secrets.token_urlsafe(48))
 SESSION_SECRET = secret_file.read_text().strip()
 Base.metadata.create_all(bind=engine)
+edition_columns = {column['name'] for column in inspect(engine).get_columns('course_editions')}
+with engine.begin() as connection:
+    if 'public_price' not in edition_columns:
+        connection.execute(text('ALTER TABLE course_editions ADD COLUMN public_price NUMERIC(10, 2) NOT NULL DEFAULT 0'))
+    if 'classroom_hourly_cost' not in edition_columns:
+        connection.execute(text('ALTER TABLE course_editions ADD COLUMN classroom_hourly_cost NUMERIC(10, 2) NOT NULL DEFAULT 0'))
+    if 'laboratory_hourly_cost' not in edition_columns:
+        connection.execute(text('ALTER TABLE course_editions ADD COLUMN laboratory_hourly_cost NUMERIC(10, 2) NOT NULL DEFAULT 0'))
 expense_columns = {column['name'] for column in inspect(engine).get_columns('expenses')}
 if 'is_annual' not in expense_columns:
     with engine.begin() as connection:
@@ -2640,6 +2648,14 @@ def reporting_page(request: Request, edition_id: int = 0):
             for admin_item in admin_staff:
                 if not admin_item.staff_member_id:
                     admin_item.staff_member_id = staff_by_name.get((admin_item.full_name or "").strip().casefold())
+            planned_hours = float(detail["planned_hours"] or 0) if detail else 0.0
+            classroom_hourly_cost = float(selected.classroom_hourly_cost or 0)
+            laboratory_hourly_cost = float(selected.laboratory_hourly_cost or 0)
+            classroom_cost_total = planned_hours * classroom_hourly_cost
+            laboratory_cost_total = planned_hours * laboratory_hourly_cost
+            public_price = float(selected.public_price or 0)
+            is_self_funded = bool(selected.course and (selected.course.funding_type or "").strip().lower() == "autofinanziato")
+            revenue_total = public_price * (detail["active_students"] if detail else 0) if is_self_funded else 0.0
             teacher_cost_total = sum(item["total"] for item in teacher_cost_rows)
             admin_cost_total = sum(float(item.hours_committed or 0) * float(item.hourly_gross_cost or 0) for item in admin_staff)
         totals = {
@@ -2656,6 +2672,17 @@ def reporting_page(request: Request, edition_id: int = 0):
             "teacher_cost_rows": teacher_cost_rows if selected else [], "admin_staff": admin_staff if selected else [], "staff_members": staff_members if selected else [],
             "teacher_cost_total": teacher_cost_total if selected else 0, "admin_cost_total": admin_cost_total if selected else 0,
             "personnel_cost_total": (teacher_cost_total + admin_cost_total) if selected else 0,
+            "is_self_funded": is_self_funded if selected else False,
+            "public_price": public_price if selected else 0,
+            "planned_hours_for_facilities": planned_hours if selected else 0,
+            "classroom_hourly_cost": classroom_hourly_cost if selected else 0,
+            "laboratory_hourly_cost": laboratory_hourly_cost if selected else 0,
+            "classroom_cost_total": classroom_cost_total if selected else 0,
+            "laboratory_cost_total": laboratory_cost_total if selected else 0,
+            "facility_cost_total": (classroom_cost_total + laboratory_cost_total) if selected else 0,
+            "revenue_total": revenue_total if selected else 0,
+            "financial_cost_total": (float(detail["expenses_total"] or 0) + teacher_cost_total + admin_cost_total + classroom_cost_total + laboratory_cost_total) if selected and detail else 0,
+            "financial_balance": (revenue_total - (float(detail["expenses_total"] or 0) + teacher_cost_total + admin_cost_total + classroom_cost_total + laboratory_cost_total)) if selected and detail and is_self_funded else 0,
         })
         return templates.TemplateResponse("reporting.html", ctx)
     finally:
@@ -2720,6 +2747,41 @@ def save_reporting_personnel_costs(request: Request, edition_id: int,
             db.add(models.EditionAdministrativeStaff(edition_id=edition_id, staff_member_id=staff_id, full_name=name, hours_committed=hours, hourly_gross_cost=rate))
         db.commit()
         return RedirectResponse(f"/reporting?edition_id={edition_id}#personale", status_code=303)
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+@app.post("/reporting/{edition_id}/economic-data")
+def save_reporting_economic_data(request: Request, edition_id: int,
+        public_price: str = Form("0"), classroom_hourly_cost: str = Form("0"),
+        laboratory_hourly_cost: str = Form("0"), csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        require_user(request, db)
+        edition = db.get(models.CourseEdition, edition_id)
+        if not edition:
+            raise HTTPException(status_code=404, detail="Edizione non trovata.")
+        def parse_amount(value, label):
+            try:
+                number = float((value or "0").replace(",", "."))
+            except (ValueError, AttributeError):
+                raise HTTPException(status_code=400, detail=f"{label}: valore numerico non valido.")
+            if not math.isfinite(number) or number < 0 or number > 1000000000:
+                raise HTTPException(status_code=400, detail=f"{label}: inserisci un importo positivo valido.")
+            return round(number, 2)
+        course = db.get(models.Course, edition.course_id)
+        if course and (course.funding_type or "").strip().lower() == "autofinanziato":
+            edition.public_price = parse_amount(public_price, "Prezzo al pubblico")
+        else:
+            edition.public_price = 0
+        edition.classroom_hourly_cost = parse_amount(classroom_hourly_cost, "Costo orario aula")
+        edition.laboratory_hourly_cost = parse_amount(laboratory_hourly_cost, "Costo orario laboratorio")
+        db.commit()
+        return RedirectResponse(f"/reporting?edition_id={edition_id}#quadro-economico", status_code=303)
     except Exception:
         db.rollback()
         raise
