@@ -553,7 +553,7 @@ def inapp_sync_sardinia():
     for parameter in inapp_openapi_parameters():
         name = parameter.get("name", "")
         normalized = normalize_header(name)
-        if any(term in normalized for term in ("repertorio", "codice", "id")):
+        if "repertorio" in normalized:
             parameters[name] = str(repertory_code)
         elif any(term in normalized for term in ("pagina", "page")):
             parameters[name] = 1
