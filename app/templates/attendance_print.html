@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Registro presenze · {{ course.title if course else 'Corso' }}</title>
+<style>
+@page { size: A4 landscape; margin: 12mm; }
+* { box-sizing: border-box; }
+body { margin: 0; color: #172033; font: 12px Arial, sans-serif; }
+.toolbar { display:flex; gap:10px; margin:0 auto 18px; max-width:1100px; }
+button, .back { border:0; border-radius:6px; padding:10px 16px; background:#172033; color:white; text-decoration:none; cursor:pointer; font-size:14px; }
+.sheet { max-width:1100px; margin:0 auto; }
+.heading { display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #172033; padding-bottom:12px; }
+h1 { margin:0 0 6px; font-size:22px; }
+.brand { font-size:16px; font-weight:bold; text-align:right; }
+.meta { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin:16px 0; }
+.meta div { border:1px solid #cbd2dc; padding:8px; min-height:48px; }
+.meta b { display:block; font-size:10px; text-transform:uppercase; color:#596579; margin-bottom:5px; }
+table { width:100%; border-collapse:collapse; margin-top:10px; }
+th,td { border:1px solid #9aa4b2; padding:7px 8px; text-align:left; height:30px; }
+th { background:#edf0f4; font-size:10px; text-transform:uppercase; }
+td.center, th.center { text-align:center; }
+.signatures { display:grid; grid-template-columns:1fr 1fr; gap:60px; margin-top:34px; }
+.signature { border-top:1px solid #566171; padding-top:7px; text-align:center; }
+.note { margin-top:14px; color:#596579; font-size:10px; }
+@media print { .toolbar { display:none; } .sheet { max-width:none; } body { print-color-adjust:exact; -webkit-print-color-adjust:exact; } }
+</style>
+</head>
+<body>
+<div class="toolbar"><button onclick="window.print()">Stampa / Salva in PDF</button><a class="back" href="/lessons/{{ lesson.id }}/attendance">Torna al registro</a></div>
+<main class="sheet">
+<div class="heading"><div><h1>Registro delle presenze</h1><div>{{ course.title if course else 'Corso' }} · Edizione {{ edition.code }}</div></div><div class="brand">ExemplaLabEdu<br><small>Registro didattico</small></div></div>
+<section class="meta">
+<div><b>Data</b>{{ lesson.lesson_date.strftime('%d/%m/%Y') }}</div>
+<div><b>Orario</b>{{ lesson.start_time }} – {{ lesson.end_time }}</div>
+<div><b>Ore previste</b>{{ lesson.planned_hours or 0 }}</div>
+<div><b>Aula / sede</b>{{ lesson.classroom or edition.location or '—' }}</div>
+<div><b>Attività / argomento</b>{{ lesson.subject or 'Attività didattica' }}</div>
+<div><b>Docente</b>{{ (teacher.last_name ~ ' ' ~ teacher.first_name) if teacher else '—' }}</div>
+<div><b>Codice edizione</b>{{ edition.code }}</div>
+<div><b>Numero allievi</b>{{ students|length }}</div>
+</section>
+<table>
+<thead><tr><th class="center" style="width:35px">N.</th><th>Allievo (cognome e nome)</th><th style="width:145px">Codice fiscale</th><th style="width:125px">Stato</th><th class="center" style="width:85px">Ore</th><th style="width:190px">Firma allievo</th><th>Annotazioni</th></tr></thead>
+<tbody>
+{% for s in students %}{% set a = attendance_map.get(s.id) %}
+<tr><td class="center">{{ loop.index }}</td><td>{{ s.last_name }} {{ s.first_name }}</td><td>{{ s.tax_code or '—' }}</td><td>{{ attendance_statuses.get(a.status, 'Da registrare') if a else 'Da registrare' }}</td><td class="center">{{ a.hours_attended if a else '—' }}</td><td></td><td>{{ a.notes if a and a.notes else '' }}</td></tr>
+{% endfor %}
+{% if not students %}<tr><td colspan="7">Nessun allievo iscritto attivo.</td></tr>{% endif %}
+</tbody></table>
+<div class="signatures"><div class="signature">Firma del docente</div><div class="signature">Firma del responsabile / coordinatore</div></div>
+<p class="note">Documento generato da ExemplaLabEdu. Le firme devono essere apposte sul registro stampato.</p>
+</main>
+</body></html>
