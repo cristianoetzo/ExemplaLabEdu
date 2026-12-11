@@ -948,9 +948,13 @@ def create_course(request: Request, code: str = Form(...), title: str = Form(...
         if clean_cup and (len(clean_cup) != 15 or not clean_cup.isalnum()):
             raise HTTPException(400, "Il CUP deve contenere 15 caratteri alfanumerici.")
         clean_local_code = (local_code or "").strip()[:80] if regional_funded else None
+        try:
+            parsed_total_hours = parse_finite_number(total_hours, "Ore totali del corso", minimum=0, maximum=100000)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
         db.add(models.Course(code=code.strip().upper(), title=title.strip(), category=category.strip() or None,
             funding_type=funding_type.strip() or None, cup=clean_cup or None, local_code=clean_local_code or None,
-            regional_profile_id=profile_id, total_hours=float(total_hours or 0), status=status,
+            regional_profile_id=profile_id, total_hours=parsed_total_hours, status=status,
             description=description.strip() or None, tutor_staff_id=tutor.id))
         db.commit()
         return RedirectResponse("/courses", status_code=303)
@@ -987,8 +991,12 @@ def edit_course(request: Request, course_id: int, code: str = Form(...), title: 
         clean_local_code = (local_code or "").strip()[:80] if regional_funded else None
         obj.code=code.strip().upper(); obj.title=title.strip(); obj.category=category.strip() or None
         obj.funding_type=funding_type.strip() or None; obj.cup=clean_cup or None; obj.local_code=clean_local_code or None
+        try:
+            parsed_total_hours = parse_finite_number(total_hours, "Ore totali del corso", minimum=0, maximum=100000)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
         obj.regional_profile_id=profile_id
-        obj.total_hours=float(total_hours or 0); obj.status=status; obj.description=description.strip() or None; obj.tutor_staff_id=tutor.id
+        obj.total_hours=parsed_total_hours; obj.status=status; obj.description=description.strip() or None; obj.tutor_staff_id=tutor.id
         db.commit(); return RedirectResponse("/courses", status_code=303)
     except IntegrityError:
         db.rollback(); raise HTTPException(400, "Codice corso già utilizzato")
@@ -1098,8 +1106,12 @@ def create_edition(request: Request, course_id: int, code: str = Form(...), name
         selected_teachers = db.scalars(select(models.Teacher).where(models.Teacher.id.in_(set(teacher_ids)))).all() if teacher_ids else []
         if len(selected_teachers) != len(set(teacher_ids)):
             raise HTTPException(400, "Uno o più docenti selezionati non sono validi.")
+        try:
+            parsed_planned_hours = parse_finite_number(planned_hours, "Ore previste dell'edizione", minimum=0, maximum=100000)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
         edition = models.CourseEdition(course_id=course_id, code=code.strip().upper(), name=name.strip() or None,
-            start_date=start, end_date=end, location=location.strip() or None, planned_hours=float(planned_hours or 0),
+            start_date=start, end_date=end, location=location.strip() or None, planned_hours=parsed_planned_hours,
             status=status, teachers=selected_teachers)
         db.add(edition)
         db.commit(); return RedirectResponse("/courses", status_code=303)
@@ -1126,7 +1138,11 @@ def edit_edition(request: Request, edition_id: int, code: str = Form(...), name:
         if len(selected_teachers) != len(set(teacher_ids)):
             raise HTTPException(400, "Uno o più docenti selezionati non sono validi.")
         obj.code=code.strip().upper(); obj.name=name.strip() or None; obj.start_date=start; obj.end_date=end
-        obj.location=location.strip() or None; obj.planned_hours=float(planned_hours or 0); obj.status=status
+        try:
+            parsed_planned_hours = parse_finite_number(planned_hours, "Ore previste dell'edizione", minimum=0, maximum=100000)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        obj.location=location.strip() or None; obj.planned_hours=parsed_planned_hours; obj.status=status
         obj.teachers = selected_teachers
         db.commit(); return RedirectResponse("/courses", status_code=303)
     except IntegrityError:
