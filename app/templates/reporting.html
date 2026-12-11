@@ -38,11 +38,7 @@
 <div class="report-metrics"><div><b>{{ detail.active_students }}</b><small>Allievi attivi</small></div><div><b>{{ detail.lessons_count }}</b><small>Lezioni</small></div><div><b>{{ "%.2f"|format(detail.attended_hours) }}</b><small>Ore frequentate</small></div><div><b>{{ "%.2f"|format(detail.expenses_total) }} €</b><small>Costi registrati</small></div><div><b>{{ detail.eligible }}</b><small>Idonei</small></div><div><b>{{ detail.not_eligible }}</b><small>Non idonei</small></div><div><b>{{ detail.absent_candidates }}</b><small>Assenti agli esami</small></div><div><b>{{ detail.pending_candidates }}</b><small>Da valutare / rinviati</small></div></div>
 <section class="panel users-panel" id="quadro-economico">
 <div class="panel-head"><div><span class="eyebrow">QUADRO ECONOMICO</span><h3>Ricavi e costi dell'edizione</h3><p>I costi di aula e laboratorio sono calcolati sulle {{ "%.2f"|format(planned_hours_for_facilities) }} ore pianificate nell'edizione.</p></div></div>
-{% if is_funded %}
-<div class="data-form">
-<label>Modalità di rendicontazione
-<select name="reporting_method">
-<option value="costi_reali" {% if reporting_method == 'costi_reali' %}selected{% endif %}>Costi reali</option>
+>Costi reali</option>
 <option value="ucs" {% if reporting_method == 'ucs' %}selected{% endif %}>Unità di costo standard (UCS)</option>
 <option value="tassi_forfettari" {% if reporting_method == 'tassi_forfettari' %}selected{% endif %}>Tassi forfettari</option>
 </select></label>
@@ -70,6 +66,11 @@
 {% endif %}
 <form method="post" action="/reporting/{{ selected_edition.id }}/economic-data">
 <input type="hidden" name="csrf" value="{{ csrf }}">
+{% if is_funded %}
+<div class="data-form">
+<label>Modalità di rendicontazione
+<select name="reporting_method">
+<option value="costi_reali" {% if reporting_method == 'costi_reali' %}selected{% endif %}
 <div class="data-form">
 {% if is_self_funded %}<label>Prezzo del corso al pubblico per allievo (€)<input type="number" name="public_price" min="0" step="0.01" value="{{ '%.2f'|format(public_price) }}"></label>{% endif %}
 <label>Costo orario aula (€)<input type="number" name="classroom_hourly_cost" min="0" step="0.01" value="{{ '%.2f'|format(classroom_hourly_cost) }}"></label>
