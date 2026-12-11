@@ -28,6 +28,7 @@
     <label>Fornitore / beneficiario<input name="supplier" maxlength="200" placeholder="Nome fornitore"></label>
     <label class="wide">Edizione<select name="edition_id"><option value="">Costo generale (non associato)</option>{% for e in editions %}<option value="{{ e.id }}">{{ e.code }} · {{ courses[e.course_id].title if e.course_id in courses else 'Corso' }}</option>{% endfor %}</select></label>
     <label class="wide">Note<textarea name="notes" rows="2"></textarea></label>
+    <label class="wide"><input type="checkbox" name="is_annual" value="true"> Costo annuale <small>Ripartisci l’importo in quote uguali tra le edizioni dello stesso corso attive nel periodo di 12 mesi dalla data di acquisto. Richiede data e edizione.</small></label>
     <button type="submit">Salva costo</button>
   </form>
 </section>
@@ -42,6 +43,7 @@
   {% for item in expenses %}
   <article class="record-card">
     <div class="record-head"><div><span class="eyebrow">{{ item.expense_date or 'Data non indicata' }} · {{ item.category or 'Senza categoria' }}</span><h3>{{ item.description }}</h3><p>{{ item.supplier or 'Fornitore non indicato' }}{% if item.edition_id %} {% for e in editions if e.id == item.edition_id %} · Edizione {{ e.code }}{% endfor %}{% else %} · Costo generale{% endif %}</p></div><span class="pill">{{ "%.2f"|format(item.amount or 0) }} €</span></div>
+    {% if item.is_annual %}<p class="muted"><strong>Costo annuale</strong> · ripartizione tra le edizioni del corso nel periodo di 12 mesi dalla data di acquisto.</p>{% endif %}
     {% if item.notes %}<p class="muted">{{ item.notes }}</p>{% endif %}
     {% if can_manage %}
     <details><summary>Modifica movimento</summary>
@@ -52,7 +54,8 @@
         <label>Categoria<input name="category" maxlength="100" value="{{ item.category or '' }}"></label>
         <label>Fornitore / beneficiario<input name="supplier" maxlength="200" value="{{ item.supplier or '' }}"></label>
         <label class="wide">Edizione<select name="edition_id"><option value="">Costo generale</option>{% for e in editions %}<option value="{{ e.id }}" {% if item.edition_id == e.id %}selected{% endif %}>{{ e.code }} · {{ courses[e.course_id].title if e.course_id in courses else 'Corso' }}</option>{% endfor %}</select></label>
-        <label class="wide">Note<textarea name="notes" rows="2">{{ item.notes or '' }}</textarea></label><button>Salva modifiche</button>
+        <label class="wide">Note<textarea name="notes" rows="2">{{ item.notes or '' }}</textarea></label>
+        <label class="wide"><input type="checkbox" name="is_annual" value="true" {% if item.is_annual %}checked{% endif %}> Costo annuale <small>Ripartisci l’importo in quote uguali tra le edizioni dello stesso corso attive nel periodo di 12 mesi dalla data di acquisto. Richiede data e edizione.</small></label><button>Salva modifiche</button>
       </form>
       <form method="post" action="/expenses/{{ item.id }}/delete" onsubmit="return confirm('Eliminare questo movimento?')"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="danger-button" type="submit">Elimina costo</button></form>
     </details>
