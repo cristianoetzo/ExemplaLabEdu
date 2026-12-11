@@ -1045,9 +1045,10 @@ def edit_course_module(request: Request, course_id: int, module_id: int, title: 
         if user.role == "lettura": raise HTTPException(403)
         course = db.get(models.Course, course_id); module = db.get(models.CourseModule, module_id)
         if not course or not module or module.course_id != course_id: raise HTTPException(404)
-        try: hours = float(duration_hours or 0)
-        except ValueError: raise HTTPException(400, "Durata del modulo non valida.")
-        if hours <= 0 or hours > 10000: raise HTTPException(400, "La durata deve essere maggiore di zero.")
+        try:
+            hours = parse_finite_number(duration_hours, "Durata del modulo", minimum=0.01, maximum=10000)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
         regional = bool(course.regional_profile_id) or (course.category or "").strip().lower() == "corsi regione sardegna"
         ada = ada_code.strip() or None
         if regional:
