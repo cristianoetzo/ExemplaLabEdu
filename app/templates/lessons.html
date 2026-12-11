@@ -6,7 +6,7 @@
   <div class="brand"><img class="brand-logo" src="/branding/logo" alt="Logo aziendale" onload="this.nextElementSibling.style.display='none'" onerror="this.remove()"><span class="brand-mark">E</span><div><strong>Exempla Lab</strong><small>EDU · Gestionale</small></div></div>
   <div class="nav-label">GESTIONE</div>
   <a href="/">▦ &nbsp; Dashboard</a><a href="/courses">▤ &nbsp; Corsi ed edizioni</a><a href="/students">♙ &nbsp; Allievi</a><a href="/teachers">♧ &nbsp; Docenti</a><a class="active" href="/lessons">▦ &nbsp; Calendario e lezioni</a><a href="/lessons">✓ &nbsp; Registro presenze</a><a href="/documents">▣ &nbsp; Documenti</a><a href="/exams">◇ &nbsp; Esami</a>
-  <div class="nav-bottom"><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="nav-logout">⇥ &nbsp; Esci</button></form><small>Versione {{ version }}</small></div>
+  <div class="nav-label">GESTIONE OPERATIVA</div>{% if 'administration' in accessible_modules %}<a href="/administration">€ &nbsp; Amministrazione</a>{% endif %}{% if 'reporting' in accessible_modules %}<a href="/reporting">▥ &nbsp; Rendicontazione</a>{% endif %}<div class="nav-bottom"><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="nav-logout">⇥ &nbsp; Esci</button></form><small>Versione {{ version }}</small></div>
 </aside>
 <main class="content">
 <header><div><span class="eyebrow">DIDATTICA</span><h1>Calendario e lezioni</h1><p>Pianifica le attività didattiche per ciascuna edizione e assegna i docenti.</p></div><div class="avatar">{{ user.full_name[:2]|upper }}</div></header>
