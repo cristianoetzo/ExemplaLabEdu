@@ -918,7 +918,7 @@ def create_course(request: Request, code: str = Form(...), title: str = Form(...
 def edit_course(request: Request, course_id: int, code: str = Form(...), title: str = Form(...), category: str = Form(""),
                 funding_type: str = Form(""), regional_profile_id: int = Form(0), total_hours: str = Form("0"), status: str = Form("bozza"),
                 description: str = Form(""), tutor_staff_id: int = Form(0), csrf: str = Form(...)):
-    check_csrf(request, csrf)
+    check_csrf(request, csrf); db = SessionLocal()
     try:
         user = require_user(request, db)
         if user.role == "lettura": raise HTTPException(status_code=403)
