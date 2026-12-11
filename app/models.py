@@ -43,6 +43,7 @@ class CourseEdition(Base):
     status = Column(String(30), default="programmata")
     course = relationship("Course", back_populates="editions")
     lessons = relationship("Lesson", back_populates="edition", cascade="all, delete-orphan")
+    teachers = relationship("Teacher", secondary=edition_teachers, order_by="Teacher.last_name, Teacher.first_name")
 
 class Student(Base):
     __tablename__ = "students"
@@ -65,6 +66,12 @@ class Teacher(Base):
     phone = Column(String(40))
     qualifications = Column(Text)
     notes = Column(Text)
+
+edition_teachers = Table(
+    "edition_teachers", Base.metadata,
+    Column("edition_id", Integer, ForeignKey("course_editions.id", ondelete="CASCADE"), primary_key=True),
+    Column("teacher_id", Integer, ForeignKey("teachers.id", ondelete="CASCADE"), primary_key=True),
+)
 
 class Lesson(Base):
     __tablename__ = "lessons"
