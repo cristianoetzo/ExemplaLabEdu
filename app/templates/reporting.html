@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Rendicontazione · ExemplaLabEdu</title><link rel="stylesheet" href="/static/style.css"></head>
+<body><div class="layout">
+<aside class="sidebar">
+<div class="brand"><img class="brand-logo" src="/branding/logo" alt="Logo aziendale" onload="this.nextElementSibling.style.display='none'" onerror="this.remove()"><span class="brand-mark">E</span><div><strong>Exempla Lab</strong><small>EDU · Gestionale</small></div></div>
+<div class="nav-label">GESTIONE</div><a href="/">▦ &nbsp; Dashboard</a><a href="/courses">▤ &nbsp; Corsi ed edizioni</a><a href="/students">♙ &nbsp; Allievi</a><a href="/teachers">♧ &nbsp; Docenti</a><a href="/lessons">▦ &nbsp; Calendario e lezioni</a><a href="/lessons">✓ &nbsp; Registro presenze</a><a href="/documents">▣ &nbsp; Documenti</a>
+<div class="nav-label">GESTIONE OPERATIVA</div><a href="/exams">◇ &nbsp; Esami</a><a href="/administration">€ &nbsp; Amministrazione</a><a class="active" href="/reporting">▥ &nbsp; Rendicontazione</a>
+<div class="nav-bottom"><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="nav-logout" type="submit">⇥ &nbsp; Esci</button></form><small>Versione {{ version }}</small></div>
+</aside>
+<main class="content">
+<header><div><span class="eyebrow">CONTROLLO ATTIVITÀ</span><h1>Rendicontazione</h1><p>Quadro riepilogativo di attività didattiche, frequenze, esami e costi registrati.</p></div><div class="avatar">{{ user.full_name[:2]|upper }}</div></header>
+<section class="panel report-toolbar"><div><h3>Esporta i dati</h3><p>Scarica un file CSV compatibile con Excel e fogli di calcolo.</p></div><a class="action-link" href="/reporting/export.csv">↓ &nbsp; Esporta CSV</a></section>
+<section class="stats">
+<article><span>Allievi attivi</span><strong>{{ totals.students }}</strong><small>Somma delle iscrizioni attive</small></article>
+<article><span>Lezioni registrate</span><strong>{{ totals.lessons }}</strong><small>Su tutte le edizioni</small></article>
+<article><span>Ore pianificate</span><strong class="stat-text">{{ "%.2f"|format(totals.planned_hours) }}</strong><small>Ore previste dalle lezioni</small></article>
+<article><span>Ore frequentate</span><strong class="stat-text">{{ "%.2f"|format(totals.attended_hours) }}</strong><small>Ore inserite nei registri</small></article>
+</section>
+<section class="stats report-finance">
+<article><span>Costi registrati</span><strong class="stat-text">{{ "%.2f"|format(totals.expenses) }} €</strong><small>Solo costi associati alle edizioni</small></article>
+<article><span>Sessioni d'esame</span><strong>{{ totals.exams }}</strong><small>Sessioni programmate o svolte</small></article>
+</section>
+<section class="panel users-panel">
+<div class="panel-head"><div><h3>Riepilogo per edizione</h3><p>Seleziona un'edizione per consultare il dettaglio delle frequenze.</p></div></div>
+<div class="table-wrap"><table><thead><tr><th>Edizione / Corso</th><th>Stato</th><th>Allievi</th><th>Lezioni</th><th>Ore pianificate</th><th>Ore frequentate</th><th>Costi</th><th>Esami</th><th></th></tr></thead><tbody>
+{% for item in rows %}<tr>
+<td><b>{{ item.edition.code }}</b><small>{{ item.course.title if item.course else 'Corso non disponibile' }}</small></td>
+<td>{{ item.edition.status or '—' }}</td><td>{{ item.active_students }}</td><td>{{ item.lessons_count }}</td>
+<td>{{ "%.2f"|format(item.planned_hours) }}</td><td>{{ "%.2f"|format(item.attended_hours) }}</td>
+<td>{{ "%.2f"|format(item.expenses_total) }} €</td><td>{{ item.exam_sessions }} <small>{{ item.eligible }} idonei / {{ item.candidates }} candidati</small></td>
+<td><a class="text-link" href="/reporting?edition_id={{ item.edition.id }}">Dettaglio →</a></td>
+</tr>{% else %}<tr><td colspan="9">Non sono ancora presenti edizioni.</td></tr>{% endfor %}
+</tbody></table></div>
+</section>
+{% if selected_edition and detail %}
+<section class="panel users-panel">
+<div class="panel-head"><div><span class="eyebrow">DETTAGLIO EDIZIONE</span><h3>{{ selected_edition.code }} · {{ detail.course.title if detail.course else 'Corso' }}</h3><p>{{ selected_edition.name or '' }}{% if selected_edition.location %} · {{ selected_edition.location }}{% endif %}</p></div><a class="text-link" href="/reporting">Mostra tutte le edizioni</a></div>
+<div class="report-metrics"><div><b>{{ detail.active_students }}</b><small>Allievi attivi</small></div><div><b>{{ detail.lessons_count }}</b><small>Lezioni</small></div><div><b>{{ "%.2f"|format(detail.attended_hours) }}</b><small>Ore frequentate</small></div><div><b>{{ "%.2f"|format(detail.expenses_total) }} €</b><small>Costi registrati</small></div><div><b>{{ detail.eligible }}</b><small>Idonei</small></div><div><b>{{ detail.not_eligible }}</b><small>Non idonei</small></div><div><b>{{ detail.absent_candidates }}</b><small>Assenti agli esami</small></div><div><b>{{ detail.pending_candidates }}</b><small>Da valutare / rinviati</small></div></div>
+<h3 class="report-subtitle">Riepilogo frequenze per allievo</h3>
+<div class="table-wrap"><table><thead><tr><th>Allievo</th><th>Ore frequentate</th><th>Presenze</th><th>Assenze</th><th>Ritardi / uscite anticipate</th></tr></thead><tbody>
+{% for item in student_rows %}<tr><td>{{ item.student.last_name }} {{ item.student.first_name }}</td><td>{{ "%.2f"|format(item.hours) }}</td><td>{{ item.present }}</td><td>{{ item.absent }}</td><td>{{ item.late }}</td></tr>{% else %}<tr><td colspan="5">Nessun allievo attivo associato a questa edizione.</td></tr>{% endfor %}
+</tbody></table></div>
+</section>
+{% endif %}
+<footer>ExemplaLabEdu · Versione {{ version }}</footer>
+</main></div></body></html>
