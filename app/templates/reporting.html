@@ -33,92 +33,133 @@
 </tbody></table></div>
 </section>
 {% if selected_edition and detail %}
-<section class="panel users-panel">
-<div class="panel-head"><div><span class="eyebrow">DETTAGLIO EDIZIONE</span><h3>{{ selected_edition.code }} · {{ detail.course.title if detail.course else 'Corso' }}</h3><p>{{ selected_edition.name or '' }}{% if selected_edition.location %} · {{ selected_edition.location }}{% endif %}</p></div><a class="text-link" href="/reporting">Mostra tutte le edizioni</a></div>
-<div class="report-metrics"><div><b>{{ detail.active_students }}</b><small>Allievi attivi</small></div><div><b>{{ detail.lessons_count }}</b><small>Lezioni</small></div><div><b>{{ "%.2f"|format(detail.attended_hours) }}</b><small>Ore frequentate</small></div><div><b>{{ "%.2f"|format(detail.expenses_total) }} €</b><small>Costi registrati</small></div><div><b>{{ detail.eligible }}</b><small>Idonei</small></div><div><b>{{ detail.not_eligible }}</b><small>Non idonei</small></div><div><b>{{ detail.absent_candidates }}</b><small>Assenti agli esami</small></div><div><b>{{ detail.pending_candidates }}</b><small>Da valutare / rinviati</small></div></div>
-<section class="panel users-panel" id="quadro-economico">
-<div class="panel-head"><div><span class="eyebrow">QUADRO ECONOMICO</span><h3>Ricavi e costi dell'edizione</h3><p>I costi di aula e laboratorio sono calcolati sulle {{ "%.2f"|format(planned_hours_for_facilities) }} ore pianificate nell'edizione.</p></div></div>
->Costi reali</option>
-<option value="ucs" {% if reporting_method == 'ucs' %}selected{% endif %}>Unità di costo standard (UCS)</option>
-<option value="tassi_forfettari" {% if reporting_method == 'tassi_forfettari' %}selected{% endif %}>Tassi forfettari</option>
-</select></label>
-</div>
-<p>Imposta il metodo previsto dall'avviso o dal finanziamento. I parametri UCS e le percentuali forfettarie sono configurabili per ogni edizione.</p>
-{% if reporting_method == 'ucs' %}
-<h3 class="report-subtitle">Calcolo UCS</h3>
-<div class="data-form">
-<label>Descrizione unità di costo<input type="text" name="ucs_unit_label" maxlength="120" value="{{ ucs_unit_label }}" placeholder="es. ora/allievo, ora corso, partecipante"></label>
-<label>Valore unitario UCS (€)<input type="number" name="ucs_unit_cost" min="0" step="0.01" value="{{ '%.2f'|format(ucs_unit_cost) }}"></label>
-<label>Quantità rendicontabile<input type="number" name="ucs_quantity" min="0" step="0.01" value="{{ '%.2f'|format(ucs_quantity) }}"></label>
-</div>
-<p><b>Importo calcolato UCS: {{ "%.2f"|format(ucs_total) }} €</b></p>
-{% elif reporting_method == 'tassi_forfettari' %}
-<h3 class="report-subtitle">Calcolo a tasso forfettario</h3>
-<div class="data-form">
-<label>Base di calcolo (€)<input type="number" name="flat_rate_base" min="0" step="0.01" value="{{ '%.2f'|format(flat_rate_base) }}"></label>
-<label>Tasso forfettario (%)<input type="number" name="flat_rate_percent" min="0" max="100" step="0.01" value="{{ '%.2f'|format(flat_rate_percent) }}"></label>
-</div>
-<p><b>Importo forfettario: {{ "%.2f"|format(flat_rate_total) }} €</b> · Totale base + forfait: {{ "%.2f"|format(flat_rate_base + flat_rate_total) }} €</p>
-{% else %}
-<p>La rendicontazione sarà calcolata sui costi effettivi registrati nelle sezioni Amministrazione, personale e strutture.</p>
-{% endif %}
-<div class="report-metrics"><div><b>{{ "%.2f"|format(funded_report_total) }} €</b><small>Importo secondo il metodo selezionato</small></div></div>
-{% endif %}
-<form method="post" action="/reporting/{{ selected_edition.id }}/economic-data">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-{% if is_funded %}
-<div class="data-form">
-<label>Modalità di rendicontazione
-<select name="reporting_method">
-<option value="costi_reali" {% if reporting_method == 'costi_reali' %}selected{% endif %}
-<div class="data-form">
-{% if is_self_funded %}<label>Prezzo del corso al pubblico per allievo (€)<input type="number" name="public_price" min="0" step="0.01" value="{{ '%.2f'|format(public_price) }}"></label>{% endif %}
-<label>Costo orario aula (€)<input type="number" name="classroom_hourly_cost" min="0" step="0.01" value="{{ '%.2f'|format(classroom_hourly_cost) }}"></label>
-<label>Costo orario laboratorio (€) · facoltativo<input type="number" name="laboratory_hourly_cost" min="0" step="0.01" value="{{ '%.2f'|format(laboratory_hourly_cost) }}"></label>
-</div>
-<div class="form-actions"><button class="primary-button" type="submit">Salva dati economici</button></div>
-</form>
-<div class="report-metrics">
-<div><b>{{ "%.2f"|format(classroom_cost_total) }} €</b><small>Costo totale aula</small></div>
-<div><b>{{ "%.2f"|format(laboratory_cost_total) }} €</b><small>Costo totale laboratorio</small></div>
-<div><b>{{ "%.2f"|format(facility_cost_total) }} €</b><small>Totale strutture</small></div>
-</div>
-{% if is_self_funded %}
-<h3 class="report-subtitle">Riepilogo economico autofinanziato</h3>
-<div class="report-metrics">
-<div><b>{{ detail.active_students }}</b><small>Allievi iscritti attivi</small></div>
-<div><b>{{ "%.2f"|format(public_price) }} €</b><small>Prezzo per allievo</small></div>
-<div><b>{{ "%.2f"|format(revenue_total) }} €</b><small>Ricavi complessivi</small></div>
-<div><b>{{ "%.2f"|format(detail.expenses_total) }} €</b><small>Altre spese registrate</small></div>
-<div><b>{{ "%.2f"|format(teacher_cost_total + admin_cost_total) }} €</b><small>Costi del personale</small></div>
-<div><b>{{ "%.2f"|format(facility_cost_total) }} €</b><small>Costi aula e laboratorio</small></div>
-<div><b>{{ "%.2f"|format(financial_cost_total) }} €</b><small>Costi complessivi</small></div>
-<div><b>{{ "%.2f"|format(financial_balance) }} €</b><small>Saldo (ricavi − costi)</small></div>
-</div>
-{% endif %}
-</section>
-<section class="panel users-panel" id="personale">
-<div class="panel-head"><div><span class="eyebrow">COSTI DEL PERSONALE</span><h3>Docenti e personale amministrativo</h3><p>Le ore dei docenti sono calcolate sommando le ore pianificate nelle lezioni dell’edizione.</p></div></div>
-<form method="post" action="/reporting/{{ selected_edition.id }}/personnel-costs">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-<h3 class="report-subtitle">Docenti</h3>
-<div class="table-wrap"><table><thead><tr><th>Docente</th><th>Ore lezioni</th><th>Costo orario lordo (€)</th><th>Costo totale (€)</th></tr></thead><tbody>
-{% for item in teacher_cost_rows %}<tr><td><b>{{ item.teacher.last_name }} {{ item.teacher.first_name }}</b><input type="hidden" name="teacher_ids" value="{{ item.teacher.id }}"></td><td>{{ "%.2f"|format(item.hours) }}</td><td><input type="number" name="teacher_rates" min="0" max="1000000000" step="0.01" value="{{ "%.2f"|format(item.rate) }}" required></td><td>{{ "%.2f"|format(item.total) }} €</td></tr>
-{% else %}<tr><td colspan="4">Non risultano docenti associati alle lezioni di questa edizione.</td></tr>{% endfor %}
-</tbody></table></div>
-<h3 class="report-subtitle">Personale amministrativo</h3><p>Seleziona le persone registrate in Gestione del personale, quindi indica ore impegnate e costo orario lordo.</p>
-<div class="table-wrap"><table><thead><tr><th>Nominativo</th><th>Ore impegnate</th><th>Costo orario lordo (€)</th><th>Costo totale (€)</th></tr></thead><tbody>
-{% for item in admin_staff %}<tr><td><select name="admin_staff_ids"><option value="">Seleziona personale</option>{% for person in staff_members %}<option value="{{ person.id }}" {% if item.staff_member_id == person.id %}selected{% endif %}>{{ person.last_name }} {{ person.first_name }}{% if person.role_primary %} · {{ person.role_primary }}{% endif %}</option>{% endfor %}{% if not item.staff_member_id %}<option value="legacy:{{ item.full_name }}" selected>{{ item.full_name }} · nominativo precedente</option>{% endif %}</select></td><td><input type="number" name="admin_hours" min="0" step="0.01" value="{{ '%.2f'|format(item.hours_committed) }}"></td><td><input type="number" name="admin_rates" min="0" step="0.01" value="{{ '%.2f'|format(item.hourly_gross_cost) }}"></td><td>{{ "%.2f"|format((item.hours_committed or 0) * (item.hourly_gross_cost or 0)) }} €</td></tr>{% endfor %}
-{% for i in range(5) %}<tr><td><select name="admin_staff_ids"><option value="">Seleziona personale</option>{% for person in staff_members %}<option value="{{ person.id }}">{{ person.last_name }} {{ person.first_name }}{% if person.role_primary %} · {{ person.role_primary }}{% endif %}</option>{% endfor %}</select></td><td><input type="number" name="admin_hours" min="0" step="0.01" value="0"></td><td><input type="number" name="admin_rates" min="0" step="0.01" value="0"></td><td>—</td></tr>{% endfor %}
-</tbody></table></div>
-<div class="report-metrics"><div><b>{{ "%.2f"|format(teacher_cost_total) }} €</b><small>Totale docenti</small></div><div><b>{{ "%.2f"|format(admin_cost_total) }} €</b><small>Totale personale amministrativo</small></div><div><b>{{ "%.2f"|format(personnel_cost_total) }} €</b><small>Totale costi del personale</small></div></div>
-<div class="form-actions"><button class="primary-button" type="submit">Salva costi del personale</button></div>
-</form></section>
+<section class="panel users-panel report-detail">
+  <div class="panel-head">
+    <div><span class="eyebrow">DETTAGLIO EDIZIONE</span><h3>{{ selected_edition.code }} · {{ detail.course.title if detail.course else 'Corso' }}</h3>
+      <p>{{ selected_edition.name or '' }}{% if selected_edition.location %} · {{ selected_edition.location }}{% endif %}</p>
+    </div>
+    <a class="text-link" href="/reporting">Mostra tutte le edizioni</a>
+  </div>
 
-<h3 class="report-subtitle">Riepilogo frequenze per allievo</h3>
-<div class="table-wrap"><table><thead><tr><th>Allievo</th><th>Ore frequentate</th><th>Presenze</th><th>Assenze</th><th>Ritardi / uscite anticipate</th></tr></thead><tbody>
-{% for item in student_rows %}<tr><td>{{ item.student.last_name }} {{ item.student.first_name }}</td><td>{{ "%.2f"|format(item.hours) }}</td><td>{{ item.present }}</td><td>{{ item.absent }}</td><td>{{ item.late }}</td></tr>{% else %}<tr><td colspan="5">Nessun allievo attivo associato a questa edizione.</td></tr>{% endfor %}
-</tbody></table></div>
+  <div class="report-metrics">
+    <div><b>{{ detail.active_students }}</b><small>Allievi attivi</small></div>
+    <div><b>{{ detail.lessons_count }}</b><small>Lezioni</small></div>
+    <div><b>{{ "%.2f"|format(detail.attended_hours) }}</b><small>Ore frequentate</small></div>
+    <div><b>{{ "%.2f"|format(detail.expenses_total) }} €</b><small>Costi registrati</small></div>
+    <div><b>{{ detail.eligible }}</b><small>Idonei</small></div>
+    <div><b>{{ detail.not_eligible }}</b><small>Non idonei</small></div>
+    <div><b>{{ detail.absent_candidates }}</b><small>Assenti agli esami</small></div>
+    <div><b>{{ detail.pending_candidates }}</b><small>Da valutare / rinviati</small></div>
+  </div>
+</section>
+
+<section class="panel users-panel" id="quadro-economico">
+  <div class="panel-head"><div><span class="eyebrow">QUADRO ECONOMICO</span><h3>Ricavi e costi dell'edizione</h3>
+    <p>I costi di aula e laboratorio sono calcolati sulle {{ "%.2f"|format(planned_hours_for_facilities) }} ore pianificate.</p>
+  </div></div>
+
+  <form method="post" action="/reporting/{{ selected_edition.id }}/economic-data">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if is_funded %}
+    <div class="data-form">
+      <label>Modalità di rendicontazione
+        <select name="reporting_method">
+          <option value="costi_reali" {% if reporting_method == 'costi_reali' %}selected{% endif %}>Costi reali</option>
+          <option value="ucs" {% if reporting_method == 'ucs' %}selected{% endif %}>Unità di costo standard (UCS)</option>
+          <option value="tassi_forfettari" {% if reporting_method == 'tassi_forfettari' %}selected{% endif %}>Tassi forfettari</option>
+        </select>
+      </label>
+    </div>
+    <p>Imposta il metodo previsto dall'avviso o dal finanziamento. I parametri sono configurabili per ogni edizione.</p>
+    {% if reporting_method == 'ucs' %}
+    <h3 class="report-subtitle">Calcolo UCS</h3>
+    <div class="data-form">
+      <label>Descrizione unità di costo
+        <input type="text" name="ucs_unit_label" maxlength="120" value="{{ ucs_unit_label }}" placeholder="es. ora/allievo, ora corso, partecipante">
+      </label>
+      <label>Valore unitario UCS (€)<input type="number" name="ucs_unit_cost" min="0" step="0.01" value="{{ '%.2f'|format(ucs_unit_cost) }}"></label>
+      <label>Quantità rendicontabile<input type="number" name="ucs_quantity" min="0" step="0.01" value="{{ '%.2f'|format(ucs_quantity) }}"></label>
+    </div>
+    <p><b>Importo calcolato UCS: {{ "%.2f"|format(ucs_total) }} €</b></p>
+    {% elif reporting_method == 'tassi_forfettari' %}
+    <h3 class="report-subtitle">Calcolo a tasso forfettario</h3>
+    <div class="data-form">
+      <label>Base di calcolo (€)<input type="number" name="flat_rate_base" min="0" step="0.01" value="{{ '%.2f'|format(flat_rate_base) }}"></label>
+      <label>Tasso forfettario (%)<input type="number" name="flat_rate_percent" min="0" max="100" step="0.01" value="{{ '%.2f'|format(flat_rate_percent) }}"></label>
+    </div>
+    <p><b>Importo forfettario: {{ "%.2f"|format(flat_rate_total) }} €</b> · Totale base + forfait: {{ "%.2f"|format(flat_rate_base + flat_rate_total) }} €</p>
+    {% else %}
+    <p>La rendicontazione è calcolata sui costi effettivi registrati nelle sezioni Amministrazione, personale e strutture.</p>
+    {% endif %}
+    <div class="report-metrics">
+      <div><b>{{ "%.2f"|format(funded_report_total) }} €</b><small>Importo secondo il metodo selezionato</small></div>
+    </div>
+    {% else %}
+    <div class="data-form">
+      {% if is_self_funded %}
+      <label>Prezzo del corso al pubblico per allievo (€)<input type="number" name="public_price" min="0" step="0.01" value="{{ '%.2f'|format(public_price) }}"></label>
+      {% endif %}
+      <label>Costo orario aula (€)<input type="number" name="classroom_hourly_cost" min="0" step="0.01" value="{{ '%.2f'|format(classroom_hourly_cost) }}"></label>
+      <label>Costo orario laboratorio (€) · facoltativo<input type="number" name="laboratory_hourly_cost" min="0" step="0.01" value="{{ '%.2f'|format(laboratory_hourly_cost) }}"></label>
+    </div>
+    {% endif %}
+    <div class="form-actions"><button class="primary-button" type="submit">Salva dati economici</button></div>
+  </form>
+
+  {% if not is_funded %}
+  <div class="report-metrics">
+    <div><b>{{ "%.2f"|format(classroom_cost_total) }} €</b><small>Costo totale aula</small></div>
+    <div><b>{{ "%.2f"|format(laboratory_cost_total) }} €</b><small>Costo totale laboratorio</small></div>
+    <div><b>{{ "%.2f"|format(facility_cost_total) }} €</b><small>Totale strutture</small></div>
+  </div>
+  {% endif %}
+  {% if is_self_funded %}
+  <h3 class="report-subtitle">Riepilogo economico autofinanziato</h3>
+  <div class="report-metrics">
+    <div><b>{{ detail.active_students }}</b><small>Allievi iscritti attivi</small></div>
+    <div><b>{{ "%.2f"|format(public_price) }} €</b><small>Prezzo per allievo</small></div>
+    <div><b>{{ "%.2f"|format(revenue_total) }} €</b><small>Ricavi complessivi</small></div>
+    <div><b>{{ "%.2f"|format(detail.expenses_total) }} €</b><small>Altre spese registrate</small></div>
+    <div><b>{{ "%.2f"|format(teacher_cost_total + admin_cost_total) }} €</b><small>Costi del personale</small></div>
+    <div><b>{{ "%.2f"|format(facility_cost_total) }} €</b><small>Costi aula e laboratorio</small></div>
+    <div><b>{{ "%.2f"|format(financial_cost_total) }} €</b><small>Costi complessivi</small></div>
+    <div><b>{{ "%.2f"|format(financial_balance) }} €</b><small>Saldo (ricavi − costi)</small></div>
+  </div>
+  {% endif %}
+</section>
+
+<section class="panel users-panel" id="personale">
+  <div class="panel-head"><div><span class="eyebrow">COSTI DEL PERSONALE</span><h3>Docenti e personale amministrativo</h3>
+    <p>Le ore dei docenti sono calcolate sommando le ore pianificate nelle lezioni dell’edizione.</p>
+  </div></div>
+  <form method="post" action="/reporting/{{ selected_edition.id }}/personnel-costs">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <h3 class="report-subtitle">Docenti</h3>
+    <div class="table-wrap"><table><thead><tr><th>Docente</th><th>Ore lezioni</th><th>Costo orario lordo (€)</th><th>Costo totale (€)</th></tr></thead><tbody>
+    {% for item in teacher_cost_rows %}
+    <tr><td><b>{{ item.teacher.last_name }} {{ item.teacher.first_name }}</b><input type="hidden" name="teacher_ids" value="{{ item.teacher.id }}"></td><td>{{ "%.2f"|format(item.hours) }}</td><td><input type="number" name="teacher_rates" min="0" max="1000000000" step="0.01" value="{{ "%.2f"|format(item.rate) }}" required></td><td>{{ "%.2f"|format(item.total) }} €</td></tr>
+    {% else %}<tr><td colspan="4">Non risultano docenti associati alle lezioni di questa edizione.</td></tr>{% endfor %}
+    </tbody></table></div>
+    <h3 class="report-subtitle">Personale amministrativo</h3>
+    <p>Seleziona le persone registrate in Gestione del personale, quindi indica ore impegnate e costo orario lordo.</p>
+    <div class="table-wrap"><table><thead><tr><th>Nominativo</th><th>Ore impegnate</th><th>Costo orario lordo (€)</th><th>Costo totale (€)</th></tr></thead><tbody>
+    {% for item in admin_staff %}
+    <tr><td><select name="admin_staff_ids"><option value="">Seleziona personale</option>{% for person in staff_members %}<option value="{{ person.id }}" {% if item.staff_member_id == person.id %}selected{% endif %}>{{ person.last_name }} {{ person.first_name }}{% if person.role_primary %} · {{ person.role_primary }}{% endif %}</option>{% endfor %}{% if not item.staff_member_id %}<option value="legacy:{{ item.full_name }}" selected>{{ item.full_name }} · nominativo precedente</option>{% endif %}</select></td><td><input type="number" name="admin_hours" min="0" step="0.01" value="{{ '%.2f'|format(item.hours_committed) }}"></td><td><input type="number" name="admin_rates" min="0" step="0.01" value="{{ '%.2f'|format(item.hourly_gross_cost) }}"></td><td>{{ "%.2f"|format((item.hours_committed or 0) * (item.hourly_gross_cost or 0)) }} €</td></tr>
+    {% endfor %}
+    {% for i in range(5) %}
+    <tr><td><select name="admin_staff_ids"><option value="">Seleziona personale</option>{% for person in staff_members %}<option value="{{ person.id }}">{{ person.last_name }} {{ person.first_name }}{% if person.role_primary %} · {{ person.role_primary }}{% endif %}</option>{% endfor %}</select></td><td><input type="number" name="admin_hours" min="0" step="0.01" value="0"></td><td><input type="number" name="admin_rates" min="0" step="0.01" value="0"></td><td>—</td></tr>
+    {% endfor %}
+    </tbody></table></div>
+    <div class="report-metrics"><div><b>{{ "%.2f"|format(teacher_cost_total) }} €</b><small>Totale docenti</small></div><div><b>{{ "%.2f"|format(admin_cost_total) }} €</b><small>Totale personale amministrativo</small></div><div><b>{{ "%.2f"|format(personnel_cost_total) }} €</b><small>Totale costi del personale</small></div></div>
+    <div class="form-actions"><button class="primary-button" type="submit">Salva costi del personale</button></div>
+  </form>
+</section>
+
+<section class="panel users-panel">
+  <h3 class="report-subtitle">Riepilogo frequenze per allievo</h3>
+  <div class="table-wrap"><table><thead><tr><th>Allievo</th><th>Ore frequentate</th><th>Presenze</th><th>Assenze</th><th>Ritardi / uscite anticipate</th></tr></thead><tbody>
+  {% for item in student_rows %}<tr><td>{{ item.student.last_name }} {{ item.student.first_name }}</td><td>{{ "%.2f"|format(item.hours) }}</td><td>{{ item.present }}</td><td>{{ item.absent }}</td><td>{{ item.late }}</td></tr>{% else %}<tr><td colspan="5">Nessun allievo attivo associato a questa edizione.</td></tr>{% endfor %}
+  </tbody></table></div>
 </section>
 {% endif %}
 <footer>ExemplaLabEdu · Versione {{ version }}</footer>
