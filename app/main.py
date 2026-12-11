@@ -27,7 +27,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.23")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.24")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -435,6 +435,109 @@ def read_regional_profiles_file(raw, filename):
     return parsed
 
 
+
+def _pdf_clean(value):
+    return re.sub(r"\s+", " ", (value or "")).strip(" \t\r\n-")
+
+def _pdf_field(text, label, stop_labels):
+    lines = text.splitlines()
+    label_re = re.compile(r"^\s*" + re.escape(label) + r"\s*(.*?)\s*$", re.I)
+    stops = [re.compile(r"^\s*" + re.escape(x) + r"\s*(?:$|\d|[nN°])", re.I) for x in stop_labels]
+    for i, line in enumerate(lines):
+        match = label_re.match(line)
+        if not match:
+            continue
+        parts = [match.group(1)] if match.group(1) else []
+        for candidate in lines[i + 1:]:
+            if any(rx.match(candidate) for rx in stops):
+                break
+            if re.match(r"^\s*(?:Pagina \d+ di \d+|Data \d{2}/\d{2}/\d{4})", candidate, re.I):
+                break
+            if candidate.strip():
+                parts.append(candidate.strip())
+        return _pdf_clean(" ".join(parts))
+    return ""
+
+def _pdf_numbered_items(value):
+    chunks = re.split(r"(?m)^\s*(\d+)\.\s*", value or "")
+    result = []
+    for i in range(1, len(chunks), 2):
+        item = _pdf_clean(chunks[i + 1] if i + 1 < len(chunks) else "")
+        if item:
+            result.append(item)
+    return result
+
+def parse_qualification_pdf(raw):
+    try:
+        import fitz
+        document = fitz.open(stream=raw, filetype="pdf")
+    except Exception:
+        raise HTTPException(status_code=400, detail="Il PDF non è valido o non può essere aperto.")
+    if document.page_count < 1 or document.page_count > 80:
+        raise HTTPException(status_code=400, detail="Il PDF deve contenere da 1 a 80 pagine.")
+    pages = [page.get_text("text", sort=True) for page in document]
+    if not any(text.strip() for text in pages):
+        raise HTTPException(status_code=400, detail="Il PDF non contiene testo estraibile. Carica un PDF testuale, non una scansione immagine.")
+    first = pages[0]
+    profile_line = re.search(r"(?m)^\s*Profilo\s+(\d{3,})\s*[-–]\s*(.+?)\s*$", first)
+    if not profile_line:
+        raise HTTPException(status_code=400, detail="Scheda non riconosciuta: codice e titolo del profilo non trovati.")
+    stops = ["Descrizione", "Settore", "Ambito di attività", "Livello di complessità",
+             "Contesto di esercizio", "Standard Formativi", "Sistemi di classificazione a fini statistici"]
+    description = _pdf_field(first, "Descrizione", stops[1:])
+    context = _pdf_field(first, "Contesto di esercizio", ["Livello EQF", "Raccordo Quadro Nazionale", "Standard Formativi"])
+    sector = _pdf_field(first, "Settore", stops[2:])
+    activity_scope = _pdf_field(first, "Ambito di attività", stops[3:])
+    complexity = _pdf_field(first, "Livello di complessità", stops[4:])
+    eqf = _pdf_field(first, "Livello EQF", ["Raccordo Quadro Nazionale", "Standard Formativi"])
+    classifications = {}
+    for label in ["ISTAT Professioni (CP2011)", "ISTAT professioni CP2021", "ATECO 2007-2022",
+                  "Repertorio nazionale delle figure per i percorsi IFTS", "Repertorio IeFP",
+                  "Raccordo Quadro Nazionale", "Documento Standard Formativi", "Note",
+                  "Data e ora ultimo caricamento"]:
+        classifications[label] = _pdf_field(first, label, [
+            "ISTAT Professioni (CP2011)", "ISTAT professioni CP2021", "ATECO 2007-2022",
+            "Repertorio nazionale delle figure per i percorsi IFTS", "Repertorio IeFP",
+            "Raccordo Quadro Nazionale", "Documento Standard Formativi", "Note",
+            "Data e ora ultimo caricamento", "Altri Repertori di descrizione",
+            "Sistemi di classificazione a fini statistici"
+        ])
+    areas = []
+    for page_text in pages[1:]:
+        area_match = re.search(r"Area di attività\s+n[°º]\s*(\d+)", page_text, re.I)
+        if not area_match:
+            continue
+        number = int(area_match.group(1))
+        area = {
+            "number": number,
+            "code": _pdf_field(page_text, "Codice AdA", ["Denominazione AdA", "Descrizione della performance", "Unità di competenza"]),
+            "title": _pdf_field(page_text, "Denominazione AdA", ["Descrizione della performance", "Unità di competenza"]),
+            "performance": _pdf_field(page_text, "Descrizione della performance", ["Unità di competenza"]),
+            "competence_code": _pdf_field(page_text, "Codice unità di competenza", ["Abilità", "Conoscenze", "Livello EQF"]),
+            "skills": _pdf_numbered_items(_pdf_field(page_text, "Abilità", ["Conoscenze", "Livello EQF"])),
+            "knowledge": _pdf_numbered_items(_pdf_field(page_text, "Conoscenze", ["Livello EQF"])),
+            "eqf": _pdf_field(page_text, "Livello EQF", ["Codice AdA", "Pagina"])
+        }
+        if area["code"] and area["title"]:
+            areas.append(area)
+    if not areas:
+        raise HTTPException(status_code=400, detail="Non sono state riconosciute le Aree di attività. Nessun dato è stato importato.")
+    if len(areas) > 40 or any(len(x["skills"]) > 100 or len(x["knowledge"]) > 100 for x in areas):
+        raise HTTPException(status_code=400, detail="La scheda supera i limiti di sicurezza previsti.")
+    return {
+        "external_id": profile_line.group(1),
+        "title": _pdf_clean(profile_line.group(2)),
+        "description": description,
+        "sector": sector,
+        "activity_scope": activity_scope,
+        "complexity": complexity,
+        "context": context,
+        "eqf": eqf,
+        "classifications": classifications,
+        "areas": areas
+    }
+
+
 INAPP_PUBLIC_REPERTORY_URL = "https://www.inapp.gov.it/atlantelavoro/repertorio-nazionale-qualificazioni/"
 
 def inapp_public_page():
@@ -581,6 +684,73 @@ def inapp_sync_sardinia_public():
         raise
     finally:
         db.close()
+
+
+@app.post("/regional-repertory/import-pdf")
+def import_regional_qualification_pdf(request: Request, file: UploadFile = File(...), csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        user = require_user(request, db)
+        if user.role not in {"admin", "coordinatore", "segreteria"}:
+            raise HTTPException(status_code=403, detail="Permessi insufficienti.")
+        filename = (file.filename or "").strip()
+        if not filename.lower().endswith(".pdf"):
+            raise HTTPException(status_code=400, detail="Seleziona un file PDF.")
+        raw = file.file.read(15 * 1024 * 1024 + 1)
+        if len(raw) > 15 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Il PDF supera il limite di 15 MB.")
+        item = parse_qualification_pdf(raw)
+        profile = db.scalar(select(models.RegionalProfile).where(
+            models.RegionalProfile.external_id == item["external_id"]))
+        if profile is None:
+            candidates = db.scalars(select(models.RegionalProfile).where(
+                func.lower(models.RegionalProfile.title) == item["title"].lower())).all()
+            profile = next((p for p in candidates if p.source_region == "Sardegna"), None)
+        if profile is None:
+            profile = models.RegionalProfile(external_id=item["external_id"], title=item["title"])
+            db.add(profile)
+            db.flush()
+        profile.external_id = item["external_id"]
+        profile.title = item["title"]
+        profile.description = item["description"] or None
+        profile.eqf = item["eqf"] or None
+        profile.source_region = "Sardegna"
+        profile.updated_at = datetime.utcnow()
+        for area in item["areas"]:
+            code = str(area["code"]).strip()
+            ada = db.get(models.RegionalADA, code)
+            if ada is None:
+                db.add(models.RegionalADA(code=code, title=area["title"][:250]))
+            else:
+                ada.title = area["title"][:250]
+            exists = db.scalar(select(models.RegionalProfileADA).where(
+                models.RegionalProfileADA.profile_id == profile.id,
+                models.RegionalProfileADA.ada_code == code))
+            if not exists:
+                db.add(models.RegionalProfileADA(profile_id=profile.id, ada_code=code))
+        detail = db.get(models.RegionalProfileDetail, profile.id)
+        payload = json.dumps(item, ensure_ascii=False)
+        if detail is None:
+            detail = models.RegionalProfileDetail(profile_id=profile.id, data_json=payload,
+                                                   source_filename=filename[:250])
+            db.add(detail)
+        else:
+            detail.data_json = payload
+            detail.source_filename = filename[:250]
+            detail.imported_at = datetime.utcnow()
+        db.commit()
+        return RedirectResponse("/regional-repertory?pdf=ok&title=" +
+            urllib.parse.quote(item["title"][:100]) + "&areas=" + str(len(item["areas"])), status_code=303)
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Importazione PDF non riuscita. Il profilo esistente è rimasto invariato.")
+    finally:
+        db.close()
+
 
 @app.post("/regional-repertory/sync")
 def sync_regional_repertory(request: Request, csrf: str = Form(...)):
