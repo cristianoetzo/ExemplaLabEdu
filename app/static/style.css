@@ -20,3 +20,64 @@
 
 /* Rendicontazione didattica e finanziaria v1.0.12 */
 .report-toolbar{display:flex;align-items:center;justify-content:space-between;gap:15px;margin-bottom:20px}.report-toolbar h3{margin:0 0 5px;font-size:15px}.report-toolbar p{margin:0;color:#7e899b;font-size:11px}.report-finance{margin-top:-10px}.report-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:18px 0}.report-metrics>div{border:1px solid #edf0f4;border-radius:8px;padding:13px}.report-metrics b{display:block;color:#263650;font-size:19px}.report-metrics small{display:block;color:#8792a2;font-size:10px;margin-top:5px}.report-subtitle{font-size:13px;color:#344158;margin:22px 0 10px}@media(max-width:900px){.report-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:620px){.report-toolbar{align-items:flex-start;flex-direction:column}.report-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+
+/* Identità visiva ExemplaLab · v1.0.19 */
+:root{
+  --brand-red:#970001;
+  --brand-red-dark:#780000;
+  --brand-red-soft:#f8eaea;
+  --brand-gray:#8b8b8b;
+  --brand-charcoal:#242424;
+  --brand-ink:#292929;
+  --brand-muted:#777777;
+  --brand-line:#e4e4e4;
+  --brand-bg:#f5f5f5;
+  color:var(--brand-ink);
+  background:var(--brand-bg);
+}
+body{background:var(--brand-bg);color:var(--brand-ink)}
+.sidebar{background:var(--brand-charcoal);color:#dedede}
+.brand-mark{background:var(--brand-red);color:#fff;border-radius:8px}
+.brand strong,.auth-brand strong{color:#fff}
+.brand small{color:#b8b8b8}
+.nav-label{color:#929292}
+.sidebar>a,.nav-bottom>a{color:#d0d0d0}
+.sidebar>a.active{background:var(--brand-red);color:#fff}
+.sidebar>a:hover,.nav-bottom>a:hover{background:#3a3a3a}
+.nav-logout{color:#d0d0d0}
+.nav-logout:hover{color:#fff}
+.eyebrow{color:var(--brand-red)}
+h1{color:#292929}
+.avatar{background:#e9e9e9;color:var(--brand-red)}
+.welcome{background:linear-gradient(115deg,#3a3a3a,#202020);border-left:5px solid var(--brand-red)}
+.eyebrow.light{color:#e0a0a0}
+.welcome-icon{color:#c9c9c9}
+.stats article strong{color:var(--brand-red)}
+.pill{background:var(--brand-red-soft);color:var(--brand-red)}
+.module-grid>div{color:var(--brand-red)}
+.module-grid b,.module-link b{color:#333}
+.module-link{color:var(--brand-red)}
+.module-link:hover{border-color:#d6a0a0;background:#fffafa}
+.panel,.stats article{border-color:var(--brand-line)}
+.auth-page{background:linear-gradient(135deg,#ededed,#fafafa)}
+.auth-card{border-color:#e2e2e2;box-shadow:0 18px 55px #00000012}
+.auth-brand strong{color:#292929}
+.auth-brand small{color:var(--brand-gray)}
+.auth-card input:focus,.user-form input:focus,.user-form select:focus{border-color:var(--brand-red);box-shadow:0 0 0 3px #97000120}
+.auth-card button,.user-form button,.data-form button,.action-link,.import-form button{background:var(--brand-red)}
+.auth-card button:hover,.user-form button:hover,.data-form button:hover,.action-link:hover,.import-form button:hover{background:var(--brand-red-dark)}
+.data-form input:focus,.data-form select:focus,.data-form textarea:focus,.search-form input:focus{outline:2px solid #97000122;border-color:var(--brand-red)}
+.text-link{color:var(--brand-red)}
+.settings-icon{background:var(--brand-red-soft);color:var(--brand-red)}
+.record-card:focus-within{border-color:#d8a0a0}
+.status.enabled{background:#e8f5ed;color:#287447}
+.status.disabled{background:#eeeeee;color:#666}
+.secondary{background:#ededed;color:#414141}
+.secondary:hover{background:#dedede}
+.danger-button{border-color:#e6caca;background:#fff5f5;color:var(--brand-red)}
+.logo-preview{border-color:#d6d6d6}
+@media(max-width:620px){
+  .sidebar{background:var(--brand-charcoal)}
+  .sidebar>a.active{background:var(--brand-red)}
+}
