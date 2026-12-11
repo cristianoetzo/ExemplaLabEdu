@@ -9,19 +9,21 @@ import sqlite3
 import tempfile
 import csv
 import io
+import re
+import unicodedata
 from fastapi import FastAPI, Request, Form, HTTPException, UploadFile, File
 from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse, Response
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
-from sqlalchemy import select, func
+from sqlalchemy import select, func, inspect, text
 from sqlalchemy.exc import IntegrityError
 from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.17")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.18")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -31,6 +33,10 @@ if not secret_file.exists():
         stream.write(secrets.token_urlsafe(48))
 SESSION_SECRET = secret_file.read_text().strip()
 Base.metadata.create_all(bind=engine)
+course_columns = {column['name'] for column in inspect(engine).get_columns('courses')}
+if 'regional_profile_id' not in course_columns:
+    with engine.begin() as connection:
+        connection.execute(text('ALTER TABLE courses ADD COLUMN regional_profile_id INTEGER REFERENCES regional_profiles(id)'))
 
 app = FastAPI(title=APP_NAME, version=APP_VERSION)
 app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET, session_cookie="exemplalabedu_session",
@@ -90,7 +96,7 @@ MODULE_WRITE_ACCESS = {
     "reporting": set(),
 }
 def module_for_path(path):
-    if path.startswith(("/courses", "/editions", "/enrollments")): return "courses"
+    if path.startswith(("/courses", "/editions", "/enrollments", "/regional-repertory")): return "courses"
     if path.startswith("/students"): return "students"
     if path.startswith("/teachers"): return "teachers"
     if path.startswith("/lessons"): return "lessons"
@@ -354,6 +360,151 @@ def parse_date(value):
     return date.fromisoformat(value) if value else None
 
 
+def normalize_header(value):
+    raw = unicodedata.normalize("NFKD", str(value or "")).encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^a-z0-9]+", " ", raw.lower()).strip()
+
+def read_regional_profiles_file(raw, filename):
+    filename = (filename or "").lower()
+    try:
+        if filename.endswith(".xlsx"):
+            from openpyxl import load_workbook
+            workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+            rows = list(workbook.active.iter_rows(values_only=True))
+        elif filename.endswith(".xls"):
+            import xlrd
+            workbook = xlrd.open_workbook(file_contents=raw)
+            sheet = workbook.sheet_by_index(0)
+            rows = [sheet.row_values(index) for index in range(sheet.nrows)]
+        else:
+            raise HTTPException(status_code=400, detail="File Excel non valido.")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=400, detail="Impossibile leggere il file Excel INAPP.")
+    header_index = None
+    headers = []
+    for index, row in enumerate(rows[:30]):
+        normalized = [normalize_header(value) for value in row]
+        if any("titolo" in value for value in normalized) and any("id" in value and "profil" in value for value in normalized):
+            header_index, headers = index, normalized
+            break
+    if header_index is None:
+        raise HTTPException(status_code=400, detail="Intestazioni profili INAPP non riconosciute.")
+    def find_column(predicate):
+        return next((i for i, value in enumerate(headers) if predicate(value)), None)
+    id_col = find_column(lambda x: "id" in x and "profil" in x)
+    title_col = find_column(lambda x: "titolo" in x)
+    description_col = find_column(lambda x: "descrizione" in x)
+    eqf_col = find_column(lambda x: "eqf" in x)
+    sep_col = find_column(lambda x: "sep" in x)
+    ada_pattern = re.compile(r"ADA[.]?([0-9]{2})[.]([0-9]{2})[.]([0-9]{2})", re.I)
+    parsed = []
+    for row in rows[header_index + 1:]:
+        values = list(row)
+        if not any(str(value or "").strip() for value in values):
+            continue
+        def cell(index):
+            return values[index] if index is not None and index < len(values) else ""
+        raw_id = cell(id_col)
+        profile_id = str(raw_id or "").strip()
+        if isinstance(raw_id, float) and raw_id.is_integer():
+            profile_id = str(int(raw_id))
+        title = str(cell(title_col) or "").strip()
+        if not profile_id or not title:
+            continue
+        ada_codes = set()
+        for value in values:
+            for match in ada_pattern.finditer(str(value or "")):
+                ada_codes.add("ADA." + ".".join(match.groups()))
+        parsed.append({"external_id": profile_id[:100], "title": title[:250],
+                       "description": str(cell(description_col) or "").strip() or None,
+                       "eqf": str(cell(eqf_col) or "").strip()[:30] or None,
+                       "sep_code": str(cell(sep_col) or "").strip()[:40] or None,
+                       "ada_codes": sorted(ada_codes)})
+    if not parsed or len(parsed) > 10000:
+        raise HTTPException(status_code=400, detail="Il file non contiene profili validi o supera 10.000 righe.")
+    return parsed
+
+@app.get("/regional-repertory", response_class=HTMLResponse)
+def regional_repertory_page(request: Request, q: str = "", updated: int = -1, linked: int = 0, skipped: int = 0):
+    db = SessionLocal()
+    try:
+        ctx = module_context(request, db, "Repertorio regionale")
+        if ctx is None:
+            return RedirectResponse("/login", status_code=303)
+        stmt = select(models.RegionalProfile).order_by(models.RegionalProfile.title)
+        if q.strip():
+            term = "%" + q.strip() + "%"
+            stmt = stmt.where(models.RegionalProfile.title.ilike(term) | models.RegionalProfile.external_id.ilike(term))
+        profiles = db.scalars(stmt.limit(1000)).all()
+        profile_rows = []
+        for profile in profiles:
+            links = db.scalars(select(models.RegionalProfileADA).where(models.RegionalProfileADA.profile_id == profile.id)).all()
+            profile_rows.append({"profile": profile, "adas": links})
+        total_profiles = db.scalar(select(func.count()).select_from(models.RegionalProfile)) or 0
+        total_adas = db.scalar(select(func.count()).select_from(models.RegionalADA)) or 0
+        ctx.update({"profiles": profile_rows, "q": q, "total_profiles": total_profiles,
+                    "total_adas": total_adas, "updated": updated, "linked": linked, "skipped": skipped})
+        return templates.TemplateResponse("regional_repertory.html", ctx)
+    finally:
+        db.close()
+
+@app.post("/regional-repertory/import")
+def import_regional_repertory(request: Request, file: UploadFile = File(...), csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        user = require_user(request, db)
+        if user.role not in {"admin", "coordinatore", "segreteria"}:
+            raise HTTPException(status_code=403, detail="Permessi insufficienti.")
+        filename = (file.filename or "").lower()
+        if not filename.endswith((".xls", ".xlsx")):
+            raise HTTPException(status_code=400, detail="Seleziona il file Excel ufficiale INAPP.")
+        raw = file.file.read(20 * 1024 * 1024 + 1)
+        if len(raw) > 20 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="File superiore a 20 MB.")
+        parsed = read_regional_profiles_file(raw, filename)
+        imported = linked = updated_count = 0
+        for item in parsed:
+            profile = db.scalar(select(models.RegionalProfile).where(models.RegionalProfile.external_id == item["external_id"]))
+            if profile is None:
+                profile = models.RegionalProfile(external_id=item["external_id"])
+                db.add(profile)
+                imported += 1
+            else:
+                updated_count += 1
+            profile.title = item["title"]
+            profile.description = item["description"]
+            profile.eqf = item["eqf"]
+            profile.sep_code = item["sep_code"]
+            profile.source_region = "Sardegna"
+            profile.updated_at = datetime.utcnow()
+            db.flush()
+            if item["ada_codes"]:
+                incoming = set(item["ada_codes"])
+                old_links = db.scalars(select(models.RegionalProfileADA).where(models.RegionalProfileADA.profile_id == profile.id)).all()
+                old_codes = {link.ada_code for link in old_links}
+                for link in old_links:
+                    if link.ada_code not in incoming:
+                        db.delete(link)
+                for code in incoming:
+                    if db.get(models.RegionalADA, code) is None:
+                        db.add(models.RegionalADA(code=code, title=code))
+                    if code not in old_codes:
+                        db.add(models.RegionalProfileADA(profile_id=profile.id, ada_code=code))
+                        linked += 1
+        db.commit()
+        return RedirectResponse("/regional-repertory?updated=" + str(imported) + "&linked=" + str(linked) + "&skipped=" + str(updated_count), status_code=303)
+    except HTTPException:
+        db.rollback()
+        raise
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Aggiornamento non completato: identificativi duplicati.")
+    finally:
+        db.close()
+
 @app.get("/courses", response_class=HTMLResponse)
 def courses_page(request: Request, q: str = ""):
     db = SessionLocal()
@@ -363,23 +514,33 @@ def courses_page(request: Request, q: str = ""):
         stmt = select(models.Course).order_by(models.Course.title)
         if q.strip(): stmt = stmt.where(models.Course.title.ilike(f"%{q.strip()}%") | models.Course.code.ilike(f"%{q.strip()}%"))
         courses = db.scalars(stmt).all()
+        regional_profiles = db.scalars(select(models.RegionalProfile).order_by(models.RegionalProfile.title)).all()
         editions = {c.id: db.scalars(select(models.CourseEdition).where(models.CourseEdition.course_id == c.id).order_by(models.CourseEdition.start_date.desc())).all() for c in courses}
-        ctx.update({"courses": courses, "editions": editions, "q": q})
+        ctx.update({"courses": courses, "editions": editions, "regional_profiles": regional_profiles, "q": q})
         return templates.TemplateResponse("courses.html", ctx)
     finally: db.close()
 
 
 @app.post("/courses")
 def create_course(request: Request, code: str = Form(...), title: str = Form(...), category: str = Form(""),
-                  funding_type: str = Form(""), total_hours: str = Form("0"), status: str = Form("bozza"),
+                  funding_type: str = Form(""), regional_profile_id: int = Form(0), total_hours: str = Form("0"), status: str = Form("bozza"),
                   description: str = Form(""), csrf: str = Form(...)):
     check_csrf(request, csrf); db = SessionLocal()
     try:
         user = require_user(request, db)
         if user.role == "lettura": raise HTTPException(status_code=403)
         if status not in {"bozza", "attivo", "concluso", "sospeso"}: raise HTTPException(400, "Stato corso non valido")
+        profile_id = regional_profile_id or None
+        if category.strip().lower() == "corsi regione sardegna":
+            if funding_type.strip().lower() not in {"autofinanziato", "finanziato"}:
+                raise HTTPException(400, "Per i corsi Regione Sardegna seleziona autofinanziato o finanziato.")
+            if profile_id and not db.get(models.RegionalProfile, profile_id):
+                raise HTTPException(400, "Profilo regionale non valido.")
+        else:
+            profile_id = None
         db.add(models.Course(code=code.strip().upper(), title=title.strip(), category=category.strip() or None,
-            funding_type=funding_type.strip() or None, total_hours=float(total_hours or 0), status=status, description=description.strip() or None))
+            funding_type=funding_type.strip() or None, regional_profile_id=profile_id,
+            total_hours=float(total_hours or 0), status=status, description=description.strip() or None))
         db.commit()
         return RedirectResponse("/courses", status_code=303)
     except IntegrityError:
@@ -389,7 +550,7 @@ def create_course(request: Request, code: str = Form(...), title: str = Form(...
 
 @app.post("/courses/{course_id}/edit")
 def edit_course(request: Request, course_id: int, code: str = Form(...), title: str = Form(...), category: str = Form(""),
-                funding_type: str = Form(""), total_hours: str = Form("0"), status: str = Form("bozza"),
+                funding_type: str = Form(""), regional_profile_id: int = Form(0), total_hours: str = Form("0"), status: str = Form("bozza"),
                 description: str = Form(""), csrf: str = Form(...)):
     check_csrf(request, csrf); db = SessionLocal()
     try:
@@ -398,8 +559,17 @@ def edit_course(request: Request, course_id: int, code: str = Form(...), title: 
         obj = db.get(models.Course, course_id)
         if not obj: raise HTTPException(404)
         if status not in {"bozza", "attivo", "concluso", "sospeso"}: raise HTTPException(400)
+        profile_id = regional_profile_id or None
+        if category.strip().lower() == "corsi regione sardegna":
+            if funding_type.strip().lower() not in {"autofinanziato", "finanziato"}:
+                raise HTTPException(400, "Per i corsi Regione Sardegna seleziona autofinanziato o finanziato.")
+            if profile_id and not db.get(models.RegionalProfile, profile_id):
+                raise HTTPException(400, "Profilo regionale non valido.")
+        else:
+            profile_id = None
         obj.code=code.strip().upper(); obj.title=title.strip(); obj.category=category.strip() or None
-        obj.funding_type=funding_type.strip() or None; obj.total_hours=float(total_hours or 0); obj.status=status; obj.description=description.strip() or None
+        obj.funding_type=funding_type.strip() or None; obj.regional_profile_id=profile_id
+        obj.total_hours=float(total_hours or 0); obj.status=status; obj.description=description.strip() or None
         db.commit(); return RedirectResponse("/courses", status_code=303)
     except IntegrityError:
         db.rollback(); raise HTTPException(400, "Codice corso già utilizzato")
