@@ -68,11 +68,50 @@ def current_user(request: Request, db):
         return None
     return user
 
+# Matrice centralizzata: autorizzazioni applicate alle pagine e alle API.
+MODULE_ROLE_ACCESS = {
+    "courses": {"admin", "coordinatore", "segreteria", "lettura"},
+    "students": {"admin", "coordinatore", "segreteria", "lettura"},
+    "teachers": {"admin", "coordinatore", "segreteria", "lettura"},
+    "lessons": {"admin", "coordinatore", "segreteria", "docente", "lettura"},
+    "documents": {"admin", "coordinatore", "segreteria", "docente", "amministrazione", "lettura"},
+    "exams": {"admin", "coordinatore", "segreteria", "lettura"},
+    "administration": {"admin", "amministrazione", "lettura"},
+    "reporting": {"admin", "coordinatore", "amministrazione", "lettura"},
+}
+def module_for_path(path):
+    if path.startswith(("/courses", "/editions", "/enrollments")): return "courses"
+    if path.startswith("/students"): return "students"
+    if path.startswith("/teachers"): return "teachers"
+    if path.startswith("/lessons"): return "lessons"
+    if path.startswith("/documents"): return "documents"
+    if path.startswith(("/exams", "/exam-candidates")): return "exams"
+    if path.startswith(("/administration", "/expenses")): return "administration"
+    if path.startswith("/reporting"): return "reporting"
+    return None
+
+def can_access_module(user, module):
+    return user.role == "admin" or user.role in MODULE_ROLE_ACCESS.get(module, set())
+
+def accessible_modules(user):
+    return {name for name in MODULE_ROLE_ACCESS if can_access_module(user, name)}
+
+def authorize_request(request, user):
+    path = request.url.path
+    if path.startswith(("/admin/users", "/settings")) and user.role != "admin":
+        raise HTTPException(status_code=403, detail="Funzione riservata all'amministratore")
+    module = module_for_path(path)
+    if module and not can_access_module(user, module):
+        raise HTTPException(status_code=403, detail="Non disponi dei permessi per questo modulo")
+    if request.method == "POST" and user.role == "lettura":
+        raise HTTPException(status_code=403, detail="Il profilo è in sola lettura")
+    return user
+
 def require_user(request: Request, db):
     user = current_user(request, db)
     if not user:
         raise HTTPException(status_code=401)
-    return user
+    return authorize_request(request, user)
 
 def require_admin(request: Request, db):
     user = require_user(request, db)
@@ -181,7 +220,7 @@ def dashboard(request: Request):
         }
         return templates.TemplateResponse("dashboard.html", {
             "request": request, "app_name": APP_NAME, "version": APP_VERSION, "stats": stats,
-            "user": user, "csrf": csrf_token(request)
+            "user": user, "csrf": csrf_token(request), "accessible_modules": accessible_modules(user)
         })
     finally:
         db.close()
@@ -288,8 +327,7 @@ def module_context(request, db, title, **extra):
     user = current_user(request, db)
     if not user:
         return None
-    if user.role == "lettura" and request.method == "POST":
-        raise HTTPException(status_code=403, detail="Profilo in sola lettura")
+    authorize_request(request, user)
     return {"request": request, "user": user, "csrf": csrf_token(request),
             "app_name": APP_NAME, "version": APP_VERSION, "page_title": title, **extra}
 
