@@ -28,7 +28,7 @@ from . import models
 from .validation import parse_finite_number
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.38")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.39")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
