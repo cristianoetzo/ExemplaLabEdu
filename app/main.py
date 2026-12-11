@@ -455,7 +455,7 @@ def _pdf_field(text, label, stop_labels):
                 break
             if candidate.strip():
                 parts.append(candidate.strip())
-        return _pdf_clean(" ".join(parts))
+        return "\n".join(parts).strip()
     return ""
 
 def _pdf_numbered_items(value):
@@ -484,24 +484,24 @@ def parse_qualification_pdf(raw):
         raise HTTPException(status_code=400, detail="Scheda non riconosciuta: codice e titolo del profilo non trovati.")
     stops = ["Descrizione", "Settore", "Ambito di attività", "Livello di complessità",
              "Contesto di esercizio", "Standard Formativi", "Sistemi di classificazione a fini statistici"]
-    description = _pdf_field(first, "Descrizione", stops[1:])
-    context = _pdf_field(first, "Contesto di esercizio", ["Livello EQF", "Raccordo Quadro Nazionale", "Standard Formativi"])
-    sector = _pdf_field(first, "Settore", stops[2:])
-    activity_scope = _pdf_field(first, "Ambito di attività", stops[3:])
-    complexity = _pdf_field(first, "Livello di complessità", stops[4:])
-    eqf = _pdf_field(first, "Livello EQF", ["Raccordo Quadro Nazionale", "Standard Formativi"])
+    description = _pdf_clean(_pdf_field(first, "Descrizione", stops[1:]))
+    context = _pdf_clean(_pdf_field(first, "Contesto di esercizio", ["Livello EQF", "Raccordo Quadro Nazionale", "Standard Formativi"]))
+    sector = _pdf_clean(_pdf_field(first, "Settore", stops[2:]))
+    activity_scope = _pdf_clean(_pdf_field(first, "Ambito di attività", stops[3:]))
+    complexity = _pdf_clean(_pdf_field(first, "Livello di complessità", stops[4:]))
+    eqf = _pdf_clean(_pdf_field(first, "Livello EQF", ["Raccordo Quadro Nazionale", "Standard Formativi"]))
     classifications = {}
     for label in ["ISTAT Professioni (CP2011)", "ISTAT professioni CP2021", "ATECO 2007-2022",
                   "Repertorio nazionale delle figure per i percorsi IFTS", "Repertorio IeFP",
                   "Raccordo Quadro Nazionale", "Documento Standard Formativi", "Note",
                   "Data e ora ultimo caricamento"]:
-        classifications[label] = _pdf_field(first, label, [
+        classifications[label] = _pdf_clean(_pdf_field(first, label, [
             "ISTAT Professioni (CP2011)", "ISTAT professioni CP2021", "ATECO 2007-2022",
             "Repertorio nazionale delle figure per i percorsi IFTS", "Repertorio IeFP",
             "Raccordo Quadro Nazionale", "Documento Standard Formativi", "Note",
             "Data e ora ultimo caricamento", "Altri Repertori di descrizione",
             "Sistemi di classificazione a fini statistici"
-        ])
+        ]))
     areas = []
     for page_text in pages[1:]:
         area_match = re.search(r"Area di attività\s+n[°º]\s*(\d+)", page_text, re.I)
@@ -510,13 +510,13 @@ def parse_qualification_pdf(raw):
         number = int(area_match.group(1))
         area = {
             "number": number,
-            "code": _pdf_field(page_text, "Codice AdA", ["Denominazione AdA", "Descrizione della performance", "Unità di competenza"]),
-            "title": _pdf_field(page_text, "Denominazione AdA", ["Descrizione della performance", "Unità di competenza"]),
-            "performance": _pdf_field(page_text, "Descrizione della performance", ["Unità di competenza"]),
-            "competence_code": _pdf_field(page_text, "Codice unità di competenza", ["Abilità", "Conoscenze", "Livello EQF"]),
+            "code": _pdf_clean(_pdf_field(page_text, "Codice AdA", ["Denominazione AdA", "Descrizione della performance", "Unità di competenza"])),
+            "title": _pdf_clean(_pdf_field(page_text, "Denominazione AdA", ["Descrizione della performance", "Unità di competenza"])),
+            "performance": _pdf_clean(_pdf_field(page_text, "Descrizione della performance", ["Unità di competenza"])),
+            "competence_code": _pdf_clean(_pdf_field(page_text, "Codice unità di competenza", ["Abilità", "Conoscenze", "Livello EQF"])),
             "skills": _pdf_numbered_items(_pdf_field(page_text, "Abilità", ["Conoscenze", "Livello EQF"])),
             "knowledge": _pdf_numbered_items(_pdf_field(page_text, "Conoscenze", ["Livello EQF"])),
-            "eqf": _pdf_field(page_text, "Livello EQF", ["Codice AdA", "Pagina"])
+            "eqf": _pdf_clean(_pdf_field(page_text, "Livello EQF", ["Codice AdA", "Pagina"]))
         }
         if area["code"] and area["title"]:
             areas.append(area)
