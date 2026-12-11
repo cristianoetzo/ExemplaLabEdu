@@ -7,8 +7,10 @@ from pathlib import Path
 from datetime import datetime, date
 import sqlite3
 import tempfile
+import csv
+import io
 from fastapi import FastAPI, Request, Form, HTTPException, UploadFile, File
-from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse, Response
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -1390,5 +1392,154 @@ def delete_expense(request: Request, expense_id: int, csrf: str = Form(...)):
         db.delete(expense)
         db.commit()
         return RedirectResponse("/administration", status_code=303)
+    finally:
+        db.close()
+
+
+# --- Rendicontazione didattica e finanziaria (v1.0.12) ---
+
+def build_reporting_data(db):
+    editions = db.scalars(
+        select(models.CourseEdition).order_by(models.CourseEdition.start_date, models.CourseEdition.code)
+    ).all()
+    courses = {item.id: item for item in db.scalars(select(models.Course)).all()}
+    students = {item.id: item for item in db.scalars(select(models.Student)).all()}
+    edition_rows = []
+    for edition in editions:
+        lessons = db.scalars(
+            select(models.Lesson).where(models.Lesson.edition_id == edition.id)
+        ).all()
+        enrollments = db.scalars(
+            select(models.Enrollment).where(models.Enrollment.edition_id == edition.id)
+        ).all()
+        active_enrollments = [e for e in enrollments if e.status not in {"ritirato", "escluso"}]
+        lesson_ids = [lesson.id for lesson in lessons]
+        attendance = db.scalars(
+            select(models.Attendance).where(models.Attendance.lesson_id.in_(lesson_ids))
+        ).all() if lesson_ids else []
+        exam_sessions = db.scalars(
+            select(models.ExamSession).where(models.ExamSession.edition_id == edition.id)
+        ).all()
+        session_ids = [session.id for session in exam_sessions]
+        candidates = db.scalars(
+            select(models.ExamCandidate).where(models.ExamCandidate.exam_session_id.in_(session_ids))
+        ).all() if session_ids else []
+        expenses = db.scalars(
+            select(models.Expense).where(models.Expense.edition_id == edition.id)
+        ).all()
+        edition_rows.append({
+            "edition": edition,
+            "course": courses.get(edition.course_id),
+            "active_students": len(active_enrollments),
+            "lessons_count": len(lessons),
+            "planned_hours": sum(float(x.planned_hours or 0) for x in lessons),
+            "attended_hours": sum(float(x.hours_attended or 0) for x in attendance),
+            "expenses_total": sum(float(x.amount or 0) for x in expenses),
+            "exam_sessions": len(exam_sessions),
+            "candidates": len(candidates),
+            "eligible": sum(1 for x in candidates if x.outcome == "idoneo"),
+            "not_eligible": sum(1 for x in candidates if x.outcome == "non_idoneo"),
+            "absent_candidates": sum(1 for x in candidates if x.outcome == "assente"),
+            "pending_candidates": sum(1 for x in candidates if x.outcome in {"da_valutare", "rinviato"}),
+        })
+    return editions, courses, students, edition_rows
+
+
+@app.get("/reporting", response_class=HTMLResponse)
+def reporting_page(request: Request, edition_id: int = 0):
+    db = SessionLocal()
+    try:
+        ctx = module_context(request, db, "Rendicontazione")
+        if ctx is None:
+            return RedirectResponse("/login", status_code=303)
+        editions, courses, students, rows = build_reporting_data(db)
+        selected = next((x for x in editions if x.id == edition_id), None) if edition_id else None
+        detail = None
+        student_rows = []
+        if selected:
+            lessons = db.scalars(
+                select(models.Lesson).where(models.Lesson.edition_id == selected.id)
+                .order_by(models.Lesson.lesson_date, models.Lesson.start_time)
+            ).all()
+            lesson_ids = [x.id for x in lessons]
+            attendance = db.scalars(
+                select(models.Attendance).where(models.Attendance.lesson_id.in_(lesson_ids))
+            ).all() if lesson_ids else []
+            attendance_by_student = {}
+            for item in attendance:
+                info = attendance_by_student.setdefault(item.student_id, {"hours": 0.0, "present": 0, "absent": 0, "late": 0})
+                info["hours"] += float(item.hours_attended or 0)
+                if item.status == "assente":
+                    info["absent"] += 1
+                elif item.status == "ritardo" or item.status == "uscita_anticipata":
+                    info["late"] += 1
+                else:
+                    info["present"] += 1
+            enrollments = db.scalars(
+                select(models.Enrollment).where(models.Enrollment.edition_id == selected.id)
+                .order_by(models.Enrollment.id)
+            ).all()
+            for enrollment in enrollments:
+                if enrollment.status in {"ritirato", "escluso"}:
+                    continue
+                student = students.get(enrollment.student_id)
+                if student:
+                    metrics = attendance_by_student.get(student.id, {})
+                    student_rows.append({
+                        "student": student,
+                        "hours": metrics.get("hours", 0.0),
+                        "present": metrics.get("present", 0),
+                        "absent": metrics.get("absent", 0),
+                        "late": metrics.get("late", 0),
+                    })
+            detail = next((x for x in rows if x["edition"].id == selected.id), None)
+        totals = {
+            "students": sum(x["active_students"] for x in rows),
+            "lessons": sum(x["lessons_count"] for x in rows),
+            "planned_hours": sum(x["planned_hours"] for x in rows),
+            "attended_hours": sum(x["attended_hours"] for x in rows),
+            "expenses": sum(x["expenses_total"] for x in rows),
+            "exams": sum(x["exam_sessions"] for x in rows),
+        }
+        ctx.update({
+            "editions": editions, "rows": rows, "totals": totals,
+            "selected_edition": selected, "detail": detail, "student_rows": student_rows,
+        })
+        return templates.TemplateResponse("reporting.html", ctx)
+    finally:
+        db.close()
+
+
+@app.get("/reporting/export.csv")
+def export_reporting_csv(request: Request):
+    db = SessionLocal()
+    try:
+        require_user(request, db)
+        editions, courses, students, rows = build_reporting_data(db)
+        output = io.StringIO()
+        writer = csv.writer(output, delimiter=";")
+        writer.writerow([
+            "Codice edizione", "Corso", "Stato", "Allievi attivi", "Lezioni",
+            "Ore pianificate", "Ore frequentate", "Costi euro", "Sessioni esame",
+            "Candidati", "Idonei", "Non idonei", "Assenti", "Da valutare o rinviati"
+        ])
+        for item in rows:
+            writer.writerow([
+                item["edition"].code,
+                item["course"].title if item["course"] else "",
+                item["edition"].status or "",
+                item["active_students"], item["lessons_count"],
+                f'{item["planned_hours"]:.2f}'.replace(".", ","),
+                f'{item["attended_hours"]:.2f}'.replace(".", ","),
+                f'{item["expenses_total"]:.2f}'.replace(".", ","),
+                item["exam_sessions"], item["candidates"], item["eligible"],
+                item["not_eligible"], item["absent_candidates"], item["pending_candidates"]
+            ])
+        content = "\ufeff" + output.getvalue()
+        filename = "exemplalabedu-rendicontazione-" + datetime.now().strftime("%Y%m%d-%H%M%S") + ".csv"
+        return Response(
+            content=content, media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+        )
     finally:
         db.close()
