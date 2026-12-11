@@ -2716,8 +2716,24 @@ def reporting_page(request: Request, edition_id: int = 0):
             for lesson in lessons:
                 if lesson.teacher_id:
                     teacher_hours[lesson.teacher_id] = teacher_hours.get(lesson.teacher_id, 0.0) + float(lesson.planned_hours or 0)
-            teacher_ids = sorted(set(teacher_hours) | {teacher.id for teacher in selected.teachers})
-            teachers = db.scalars(select(models.Teacher).where(models.Teacher.id.in_(teacher_ids)).order_by(models.Teacher.last_name, models.Teacher.first_name)).all() if teacher_ids else []
+            course_modules = db.scalars(
+                select(models.CourseModule).where(models.CourseModule.course_id == selected.course_id)
+            ).all()
+            module_teacher_ids = {
+                teacher.id
+                for module in course_modules
+                for teacher in module.teachers
+            }
+            teacher_ids = sorted(
+                set(teacher_hours)
+                | {teacher.id for teacher in selected.teachers}
+                | module_teacher_ids
+            )
+            teachers = db.scalars(
+                select(models.Teacher)
+                .where(models.Teacher.id.in_(teacher_ids))
+                .order_by(models.Teacher.last_name, models.Teacher.first_name)
+            ).all() if teacher_ids else []
             teacher_costs = {item.teacher_id: item for item in db.scalars(select(models.EditionTeacherCost).where(models.EditionTeacherCost.edition_id == selected.id)).all()}
             teacher_cost_rows = []
             for teacher in teachers:
@@ -2810,7 +2826,20 @@ def save_reporting_personnel_costs(request: Request, edition_id: int,
         if not db.get(models.CourseEdition, edition_id):
             raise HTTPException(status_code=404, detail="Edizione non trovata.")
         lessons = db.scalars(select(models.Lesson).where(models.Lesson.edition_id == edition_id)).all()
-        allowed_teacher_ids = {item.teacher_id for item in lessons if item.teacher_id} | {teacher.id for teacher in db.get(models.CourseEdition, edition_id).teachers}
+        edition = db.get(models.CourseEdition, edition_id)
+        course_modules = db.scalars(
+            select(models.CourseModule).where(models.CourseModule.course_id == edition.course_id)
+        ).all()
+        module_teacher_ids = {
+            teacher.id
+            for module in course_modules
+            for teacher in module.teachers
+        }
+        allowed_teacher_ids = (
+            {item.teacher_id for item in lessons if item.teacher_id}
+            | {teacher.id for teacher in edition.teachers}
+            | module_teacher_ids
+        )
         if len(teacher_ids) != len(teacher_rates) or any(tid not in allowed_teacher_ids for tid in teacher_ids):
             raise HTTPException(status_code=400, detail="Elenco docenti non valido. Ricarica la pagina.")
         def parse_nonnegative(value, label):
