@@ -30,6 +30,12 @@ class Course(Base):
     editions = relationship("CourseEdition", back_populates="course", cascade="all, delete-orphan")
     modules = relationship("CourseModule", back_populates="course", cascade="all, delete-orphan", order_by="CourseModule.position, CourseModule.id")
 
+edition_teachers = Table(
+    "edition_teachers", Base.metadata,
+    Column("edition_id", Integer, ForeignKey("course_editions.id", ondelete="CASCADE"), primary_key=True),
+    Column("teacher_id", Integer, ForeignKey("teachers.id", ondelete="CASCADE"), primary_key=True),
+)
+
 class CourseEdition(Base):
     __tablename__ = "course_editions"
     id = Column(Integer, primary_key=True)
@@ -67,11 +73,6 @@ class Teacher(Base):
     qualifications = Column(Text)
     notes = Column(Text)
 
-edition_teachers = Table(
-    "edition_teachers", Base.metadata,
-    Column("edition_id", Integer, ForeignKey("course_editions.id", ondelete="CASCADE"), primary_key=True),
-    Column("teacher_id", Integer, ForeignKey("teachers.id", ondelete="CASCADE"), primary_key=True),
-)
 
 class Lesson(Base):
     __tablename__ = "lessons"
