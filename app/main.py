@@ -21,7 +21,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.15")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.16")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -448,8 +448,117 @@ def edit_edition(request: Request, edition_id: int, code: str = Form(...), name:
     finally: db.close()
 
 
+@app.get("/students/export.csv")
+def export_students_csv(request: Request):
+    db = SessionLocal()
+    try:
+        require_user(request, db)
+        students = db.scalars(select(models.Student).order_by(
+            models.Student.last_name, models.Student.first_name
+        )).all()
+        output = io.StringIO(newline="")
+        writer = csv.writer(output, delimiter=";")
+        writer.writerow(["nome", "cognome", "codice_fiscale", "data_nascita", "email", "telefono", "note"])
+        for student in students:
+            writer.writerow([
+                student.first_name, student.last_name, student.tax_code or "",
+                student.birth_date.isoformat() if student.birth_date else "",
+                student.email or "", student.phone or "", student.notes or ""
+            ])
+        content = "\\ufeff" + output.getvalue()
+        filename = "exemplalabedu-allievi-" + datetime.now().strftime("%Y%m%d-%H%M%S") + ".csv"
+        return Response(content=content, media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    finally:
+        db.close()
+
+
+@app.post("/students/import.csv")
+def import_students_csv(request: Request, file: UploadFile = File(...), csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        require_user(request, db)
+        if not file.filename or not file.filename.lower().endswith(".csv"):
+            raise HTTPException(status_code=400, detail="Seleziona un file CSV.")
+        raw = file.file.read(5 * 1024 * 1024 + 1)
+        if len(raw) > 5 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Il file CSV supera il limite di 5 MB.")
+        try:
+            content = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise HTTPException(status_code=400, detail="Il file deve essere codificato in UTF-8.")
+        try:
+            dialect = csv.Sniffer().sniff(content[:4096], delimiters=";,\\t")
+        except csv.Error:
+            dialect = csv.excel
+            dialect.delimiter = ";"
+        reader = csv.DictReader(io.StringIO(content), dialect=dialect)
+        if not reader.fieldnames:
+            raise HTTPException(status_code=400, detail="Il CSV è vuoto o non contiene intestazioni.")
+        normalized = {str(name or "").strip().lower(): name for name in reader.fieldnames}
+        aliases = {
+            "nome": ("nome", "first_name"),
+            "cognome": ("cognome", "last_name"),
+            "codice_fiscale": ("codice_fiscale", "codice fiscale", "tax_code"),
+            "data_nascita": ("data_nascita", "data di nascita", "birth_date"),
+            "email": ("email",),
+            "telefono": ("telefono", "phone"),
+            "note": ("note", "notes"),
+        }
+        columns = {key: next((normalized[a] for a in names if a in normalized), None)
+                   for key, names in aliases.items()}
+        if not columns["nome"] or not columns["cognome"]:
+            raise HTTPException(status_code=400, detail="Il CSV deve contenere almeno le colonne nome e cognome.")
+        existing_codes = {str(code).upper() for code in db.scalars(
+            select(models.Student.tax_code).where(models.Student.tax_code.is_not(None))
+        ).all()}
+        imported = skipped = 0
+        for row_number, row in enumerate(reader, start=2):
+            if row_number > 5001:
+                raise HTTPException(status_code=400, detail="Il CSV supera il limite di 5.000 righe.")
+            first_name = str(row.get(columns["nome"]) or "").strip()
+            last_name = str(row.get(columns["cognome"]) or "").strip()
+            tax_code = str(row.get(columns["codice_fiscale"]) or "").strip().upper() if columns["codice_fiscale"] else ""
+            if not first_name or not last_name or len(first_name) > 100 or len(last_name) > 100:
+                skipped += 1
+                continue
+            if tax_code and (len(tax_code) != 16 or tax_code in existing_codes):
+                skipped += 1
+                continue
+            birth_value = str(row.get(columns["data_nascita"]) or "").strip() if columns["data_nascita"] else ""
+            try:
+                birth_date = parse_date(birth_value) if birth_value else None
+            except ValueError:
+                try:
+                    birth_date = datetime.strptime(birth_value, "%d/%m/%Y").date()
+                except ValueError:
+                    skipped += 1
+                    continue
+            email = str(row.get(columns["email"]) or "").strip() if columns["email"] else ""
+            phone = str(row.get(columns["telefono"]) or "").strip() if columns["telefono"] else ""
+            notes = str(row.get(columns["note"]) or "").strip() if columns["note"] else ""
+            if len(email) > 200 or len(phone) > 40:
+                skipped += 1
+                continue
+            db.add(models.Student(
+                first_name=first_name, last_name=last_name, tax_code=tax_code or None,
+                birth_date=birth_date, email=email or None, phone=phone or None, notes=notes or None
+            ))
+            if tax_code:
+                existing_codes.add(tax_code)
+            imported += 1
+        db.commit()
+        return RedirectResponse(f"/students?imported={imported}&skipped={skipped}", status_code=303)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Importazione annullata: è stato rilevato un codice fiscale duplicato.")
+    finally:
+        db.close()
+
+
 @app.get("/students", response_class=HTMLResponse)
-def students_page(request: Request, q: str = ""):
+def students_page(request: Request, q: str = "", imported: int = -1, skipped: int = 0):
     db=SessionLocal()
     try:
         ctx=module_context(request, db, "Allievi")
@@ -459,7 +568,7 @@ def students_page(request: Request, q: str = ""):
             term=f"%{q.strip()}%"
             stmt=stmt.where(models.Student.first_name.ilike(term) | models.Student.last_name.ilike(term) | models.Student.tax_code.ilike(term))
         students=db.scalars(stmt).all()
-        ctx.update({"students":students,"q":q})
+        ctx.update({"students":students,"q":q,"imported":imported,"skipped":skipped})
         return templates.TemplateResponse("students.html", ctx)
     finally: db.close()
 
