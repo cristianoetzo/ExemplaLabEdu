@@ -27,7 +27,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.29")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.30")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -41,6 +41,10 @@ course_columns = {column['name'] for column in inspect(engine).get_columns('cour
 if 'regional_profile_id' not in course_columns:
     with engine.begin() as connection:
         connection.execute(text('ALTER TABLE courses ADD COLUMN regional_profile_id INTEGER REFERENCES regional_profiles(id)'))
+course_columns = {column['name'] for column in inspect(engine).get_columns('courses')}
+if 'tutor_staff_id' not in course_columns:
+    with engine.begin() as connection:
+        connection.execute(text('ALTER TABLE courses ADD COLUMN tutor_staff_id INTEGER REFERENCES staff_members(id)'))
 
 app = FastAPI(title=APP_NAME, version=APP_VERSION)
 app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET, session_cookie="exemplalabedu_session",
@@ -88,6 +92,7 @@ MODULE_ROLE_ACCESS = {
     "exams": {"admin", "coordinatore", "segreteria", "lettura"},
     "administration": {"admin", "amministrazione", "lettura"},
     "reporting": {"admin", "coordinatore", "amministrazione", "lettura"},
+    "personnel": {"admin", "coordinatore", "segreteria", "lettura"},
 }
 MODULE_WRITE_ACCESS = {
     "courses": {"admin", "coordinatore", "segreteria"},
@@ -98,6 +103,7 @@ MODULE_WRITE_ACCESS = {
     "exams": {"admin", "coordinatore", "segreteria"},
     "administration": {"admin", "amministrazione"},
     "reporting": {"admin", "coordinatore", "amministrazione"},
+    "personnel": {"admin", "coordinatore", "segreteria"},
 }
 def module_for_path(path):
     if path.startswith(("/courses", "/editions", "/enrollments", "/regional-repertory")): return "courses"
@@ -108,6 +114,7 @@ def module_for_path(path):
     if path.startswith(("/exams", "/exam-candidates")): return "exams"
     if path.startswith(("/administration", "/expenses")): return "administration"
     if path.startswith("/reporting"): return "reporting"
+    if path.startswith("/personnel"): return "personnel"
     return None
 
 def can_access_module(user, module):
@@ -867,12 +874,14 @@ def courses_page(request: Request, q: str = ""):
         editions = {c.id: db.scalars(select(models.CourseEdition).where(models.CourseEdition.course_id == c.id).order_by(models.CourseEdition.start_date.desc())).all() for c in courses}
         modules = {c.id: db.scalars(select(models.CourseModule).where(models.CourseModule.course_id == c.id).order_by(models.CourseModule.position, models.CourseModule.id)).all() for c in courses}
         teachers = db.scalars(select(models.Teacher).order_by(models.Teacher.last_name, models.Teacher.first_name)).all()
+        staff_members = db.scalars(select(models.StaffMember).order_by(models.StaffMember.last_name, models.StaffMember.first_name)).all()
+        tutors = [person for person in staff_members if person.role_primary == "Tutor" or person.role_secondary == "Tutor"]
         profile_adas = {}
         for profile in regional_profiles:
             links = db.scalars(select(models.RegionalProfileADA).where(models.RegionalProfileADA.profile_id == profile.id)).all()
             profile_adas[profile.id] = [(link.ada_code, link.ada.title if link.ada else link.ada_code) for link in links]
         ctx.update({"courses": courses, "editions": editions, "modules": modules, "teachers": teachers,
-                    "profile_adas": profile_adas, "regional_profiles": regional_profiles, "q": q})
+                    "profile_adas": profile_adas, "regional_profiles": regional_profiles, "staff_members": staff_members, "tutors": tutors, "q": q})
         return templates.TemplateResponse("courses.html", ctx)
     finally: db.close()
 
@@ -880,12 +889,15 @@ def courses_page(request: Request, q: str = ""):
 @app.post("/courses")
 def create_course(request: Request, code: str = Form(...), title: str = Form(...), category: str = Form(""),
                   funding_type: str = Form(""), regional_profile_id: int = Form(0), total_hours: str = Form("0"), status: str = Form("bozza"),
-                  description: str = Form(""), csrf: str = Form(...)):
-    check_csrf(request, csrf); db = SessionLocal()
+                  description: str = Form(""), tutor_staff_id: int = Form(0), csrf: str = Form(...)):
+    check_csrf(request, csrf)
     try:
         user = require_user(request, db)
         if user.role == "lettura": raise HTTPException(status_code=403)
         if status not in {"bozza", "attivo", "concluso", "sospeso"}: raise HTTPException(400, "Stato corso non valido")
+        tutor = db.get(models.StaffMember, tutor_staff_id) if tutor_staff_id else None
+        if not tutor or not (tutor.role_primary == "Tutor" or tutor.role_secondary == "Tutor"):
+            raise HTTPException(400, "Per ogni corso è obbligatorio nominare una persona con mansione Tutor.")
         profile_id = regional_profile_id or None
         if profile_id and not db.get(models.RegionalProfile, profile_id):
             raise HTTPException(400, "Profilo di qualificazione non valido.")
@@ -894,7 +906,7 @@ def create_course(request: Request, code: str = Form(...), title: str = Form(...
                 raise HTTPException(400, "Per i corsi Regione Sardegna seleziona autofinanziato o finanziato.")
         db.add(models.Course(code=code.strip().upper(), title=title.strip(), category=category.strip() or None,
             funding_type=funding_type.strip() or None, regional_profile_id=profile_id,
-            total_hours=float(total_hours or 0), status=status, description=description.strip() or None))
+            total_hours=float(total_hours or 0), status=status, description=description.strip() or None, tutor_staff_id=tutor.id))
         db.commit()
         return RedirectResponse("/courses", status_code=303)
     except IntegrityError:
@@ -905,14 +917,17 @@ def create_course(request: Request, code: str = Form(...), title: str = Form(...
 @app.post("/courses/{course_id}/edit")
 def edit_course(request: Request, course_id: int, code: str = Form(...), title: str = Form(...), category: str = Form(""),
                 funding_type: str = Form(""), regional_profile_id: int = Form(0), total_hours: str = Form("0"), status: str = Form("bozza"),
-                description: str = Form(""), csrf: str = Form(...)):
-    check_csrf(request, csrf); db = SessionLocal()
+                description: str = Form(""), tutor_staff_id: int = Form(0), csrf: str = Form(...)):
+    check_csrf(request, csrf)
     try:
         user = require_user(request, db)
         if user.role == "lettura": raise HTTPException(status_code=403)
         obj = db.get(models.Course, course_id)
         if not obj: raise HTTPException(404)
         if status not in {"bozza", "attivo", "concluso", "sospeso"}: raise HTTPException(400)
+        tutor = db.get(models.StaffMember, tutor_staff_id) if tutor_staff_id else None
+        if not tutor or not (tutor.role_primary == "Tutor" or tutor.role_secondary == "Tutor"):
+            raise HTTPException(400, "Per ogni corso è obbligatorio nominare una persona con mansione Tutor.")
         profile_id = regional_profile_id or None
         if profile_id and not db.get(models.RegionalProfile, profile_id):
             raise HTTPException(400, "Profilo di qualificazione non valido.")
@@ -921,7 +936,7 @@ def edit_course(request: Request, course_id: int, code: str = Form(...), title: 
                 raise HTTPException(400, "Per i corsi Regione Sardegna seleziona autofinanziato o finanziato.")
         obj.code=code.strip().upper(); obj.title=title.strip(); obj.category=category.strip() or None
         obj.funding_type=funding_type.strip() or None; obj.regional_profile_id=profile_id
-        obj.total_hours=float(total_hours or 0); obj.status=status; obj.description=description.strip() or None
+        obj.total_hours=float(total_hours or 0); obj.status=status; obj.description=description.strip() or None; obj.tutor_staff_id=tutor.id
         db.commit(); return RedirectResponse("/courses", status_code=303)
     except IntegrityError:
         db.rollback(); raise HTTPException(400, "Codice corso già utilizzato")
@@ -1436,6 +1451,62 @@ def update_enrollment_status(request: Request, enrollment_id: int, status: str =
     finally: db.close()
 
 
+
+
+# --- Gestione del personale professionale e amministrativo ---
+PERSONNEL_ROLES = ["Direttore amministrativo", "Coordinatore delle azioni di tutoring e di docenza", "Progettista", "Tutor", "Responsabile monitoraggio e della valutazione"]
+
+def validate_personnel_roles(primary, secondary):
+    if primary not in PERSONNEL_ROLES or (secondary and secondary not in PERSONNEL_ROLES):
+        raise HTTPException(status_code=400, detail="Mansione non valida.")
+    if secondary and secondary == primary:
+        raise HTTPException(status_code=400, detail="Seleziona due mansioni diverse.")
+    return primary, (secondary or None)
+
+@app.get("/personnel", response_class=HTMLResponse)
+def personnel_page(request: Request, q: str = ""):
+    db = SessionLocal()
+    try:
+        ctx = module_context(request, db, "Gestione del personale")
+        if ctx is None: return RedirectResponse("/login", status_code=303)
+        stmt = select(models.StaffMember).order_by(models.StaffMember.last_name, models.StaffMember.first_name)
+        if q.strip():
+            term = f"%{q.strip()}%"
+            stmt = stmt.where(models.StaffMember.first_name.ilike(term) | models.StaffMember.last_name.ilike(term) | models.StaffMember.tax_code.ilike(term))
+        people = db.scalars(stmt).all()
+        ctx.update({"people": people, "q": q, "personnel_roles": PERSONNEL_ROLES})
+        return templates.TemplateResponse("personnel.html", ctx)
+    finally: db.close()
+
+@app.post("/personnel")
+def create_personnel(request: Request, first_name: str = Form(...), last_name: str = Form(...), tax_code: str = Form(""), email: str = Form(""), phone: str = Form(""), role_primary: str = Form(...), role_secondary: str = Form(""), csrf: str = Form(...)):
+    check_csrf(request, csrf); db = SessionLocal()
+    try:
+        require_user(request, db)
+        primary, secondary = validate_personnel_roles(role_primary, role_secondary)
+        db.add(models.StaffMember(first_name=first_name.strip(), last_name=last_name.strip(), tax_code=tax_code.strip().upper() or None, email=email.strip() or None, phone=phone.strip() or None, role_primary=primary, role_secondary=secondary))
+        db.commit()
+        return RedirectResponse("/personnel", status_code=303)
+    except IntegrityError:
+        db.rollback(); raise HTTPException(status_code=400, detail="Codice fiscale già presente nel personale.")
+    finally: db.close()
+
+@app.post("/personnel/{person_id}/edit")
+def edit_personnel(request: Request, person_id: int, first_name: str = Form(...), last_name: str = Form(...), tax_code: str = Form(""), email: str = Form(""), phone: str = Form(""), role_primary: str = Form(...), role_secondary: str = Form(""), csrf: str = Form(...)):
+    check_csrf(request, csrf); db = SessionLocal()
+    try:
+        require_user(request, db)
+        person = db.get(models.StaffMember, person_id)
+        if not person: raise HTTPException(status_code=404, detail="Persona non trovata.")
+        primary, secondary = validate_personnel_roles(role_primary, role_secondary)
+        person.first_name=first_name.strip(); person.last_name=last_name.strip()
+        person.tax_code=tax_code.strip().upper() or None; person.email=email.strip() or None; person.phone=phone.strip() or None
+        person.role_primary=primary; person.role_secondary=secondary
+        db.commit()
+        return RedirectResponse("/personnel", status_code=303)
+    except IntegrityError:
+        db.rollback(); raise HTTPException(status_code=400, detail="Codice fiscale già presente nel personale.")
+    finally: db.close()
 
 # --- Modulo anagrafica docenti (v1.0.4) ---
 
