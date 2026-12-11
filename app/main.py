@@ -197,7 +197,7 @@ def users_page(request: Request):
             raise HTTPException(status_code=403)
         users = db.scalars(select(models.User).order_by(models.User.full_name)).all()
         return templates.TemplateResponse("users.html", {"request": request, "user": admin, "users": users,
-            "roles": ROLES, "csrf": csrf_token(request), "error": ""})
+            "roles": ROLES, "csrf": csrf_token(request), "error": "", "version": APP_VERSION})
     finally:
         db.close()
 
