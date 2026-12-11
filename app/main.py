@@ -462,7 +462,7 @@ def inapp_public_sardinia_profiles(html):
     except ImportError as exc:
         raise ValueError("Componente di lettura HTML non installato.") from exc
     soup = BeautifulSoup(html, "html.parser")
-    leaf_tags = {"li", "p", "a", "span", "h1", "h2", "h3", "h4", "h5", "h6"}
+    leaf_tags = {"li", "p", "a", "span", "div", "strong", "em", "h1", "h2", "h3", "h4", "h5", "h6"}
     candidates = []
     for node in soup.find_all(string=True):
         if node.strip().casefold() == "sardegna":
@@ -506,14 +506,19 @@ def inapp_public_sardinia_profiles(html):
     profiles = []
     current_sep = None
     current_sector = None
+    seen_sectors = set()
     for value in candidates[sardinia_index + 1:]:
         value = re.sub(r"\s+", " ", value).strip()
         if not value:
             continue
         code_match = re.fullmatch(r"(0[1-9]|1[0-9]|2[0-4])", value)
         if code_match:
-            current_sep = code_match.group(1)
+            next_sector = code_match.group(1)
+            if next_sector in seen_sectors and next_sector == "01" and len(seen_sectors) >= 15:
+                break
+            current_sep = next_sector
             current_sector = sector_names.get(current_sep)
+            seen_sectors.add(current_sep)
             continue
         if current_sep and value.casefold() == (current_sector or "").casefold():
             continue
