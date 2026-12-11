@@ -62,6 +62,7 @@ class CourseEdition(Base):
     end_date = Column(Date)
     location = Column(String(200))
     planned_hours = Column(Numeric(8, 2), default=0)
+    budget = Column(Numeric(12, 2), nullable=False, default=0)
     public_price = Column(Numeric(10, 2), nullable=False, default=0)
     classroom_hourly_cost = Column(Numeric(10, 2), nullable=False, default=0)
     laboratory_hourly_cost = Column(Numeric(10, 2), nullable=False, default=0)
