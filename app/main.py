@@ -489,7 +489,7 @@ def import_students_csv(request: Request, file: UploadFile = File(...), csrf: st
         except UnicodeDecodeError:
             raise HTTPException(status_code=400, detail="Il file deve essere codificato in UTF-8.")
         try:
-            dialect = csv.Sniffer().sniff(content[:4096], delimiters=";,\\t")
+            dialect = csv.Sniffer().sniff(content[:4096], delimiters=";,\t")
         except csv.Error:
             dialect = csv.excel
             dialect.delimiter = ";"
@@ -642,7 +642,7 @@ def export_edition_enrollments_csv(request: Request, edition_id: int):
                              student.first_name, student.last_name,
                              enrollment.enrollment_date.isoformat() if enrollment.enrollment_date else "",
                              enrollment.status or "iscritto"])
-        content="\\ufeff"+output.getvalue()
+        content="\ufeff"+output.getvalue()
         filename="exemplalabedu-iscrizioni-"+edition.code.replace(" ","-")+"-"+datetime.now().strftime("%Y%m%d-%H%M%S")+".csv"
         return Response(content=content, media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f'attachment; filename="{filename}"'})
@@ -688,7 +688,7 @@ async def import_edition_enrollments_csv(request: Request, edition_id: int,
         for header in reader.fieldnames:
             key=(header or "").strip().lower().replace(" ","_")
             if key in aliases: normalized[aliases[key]]=header
-        if not ({"tax_code","first_name","last_name"} & set(normalized)):
+        if not ("tax_code" in normalized or {"first_name","last_name"}.issubset(normalized)):
             raise HTTPException(400, "Il CSV deve contenere codice_fiscale oppure nome e cognome")
         rows=list(reader)
         if len(rows)>5000:
@@ -708,7 +708,7 @@ async def import_edition_enrollments_csv(request: Request, edition_id: int,
             tax_code=value("tax_code").upper()
             student=None
             if tax_code:
-                if len(tax_code)!=16:
+                if len(tax_code)!=16 or not tax_code.isalnum():
                     skipped_count+=1
                     continue
                 student=db.scalar(select(models.Student).where(func.upper(models.Student.tax_code)==tax_code))
