@@ -398,6 +398,7 @@ def read_regional_profiles_file(raw, filename):
     description_col = find_column(lambda x: "descrizione" in x)
     eqf_col = find_column(lambda x: "eqf" in x)
     sep_col = find_column(lambda x: "sep" in x)
+    region_col = find_column(lambda x: "repertorio" in x or "regione" in x)
     ada_pattern = re.compile(r"ADA[.]?([0-9]{2})[.]([0-9]{2})[.]([0-9]{2})", re.I)
     parsed = []
     for row in rows[header_index + 1:]:
@@ -406,6 +407,9 @@ def read_regional_profiles_file(raw, filename):
             continue
         def cell(index):
             return values[index] if index is not None and index < len(values) else ""
+        region_value = str(cell(region_col) or "").strip()
+        if region_value and "sardegna" not in region_value.lower():
+            continue
         raw_id = cell(id_col)
         profile_id = str(raw_id or "").strip()
         if isinstance(raw_id, float) and raw_id.is_integer():
