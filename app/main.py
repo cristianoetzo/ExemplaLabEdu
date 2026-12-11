@@ -21,7 +21,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.11")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.13")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -236,6 +236,46 @@ def toggle_user(request: Request, user_id: int, csrf: str = Form(...)):
         target.is_active = not target.is_active
         db.commit()
         return RedirectResponse("/admin/users", status_code=303)
+    finally:
+        db.close()
+
+@app.post("/admin/users/{user_id}/edit")
+def edit_user(request: Request, user_id: int, full_name: str = Form(...),
+              email: str = Form(""), role: str = Form(...), new_password: str = Form(""),
+              csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        admin = require_admin(request, db)
+        target = db.get(models.User, user_id)
+        if not target:
+            raise HTTPException(status_code=404, detail="Utente non trovato.")
+        if role not in ROLES:
+            raise HTTPException(status_code=400, detail="Ruolo non valido.")
+        clean_name = full_name.strip()
+        if not clean_name:
+            raise HTTPException(status_code=400, detail="Il nome è obbligatorio.")
+        if target.role == "admin" and role != "admin":
+            active_admins = db.scalar(select(func.count()).select_from(models.User).where(
+                models.User.role == "admin", models.User.is_active.is_(True)
+            )) or 0
+            if target.is_active and active_admins <= 1:
+                raise HTTPException(status_code=400, detail="Non puoi rimuovere l'ultimo amministratore attivo.")
+        if new_password and len(new_password) < 12:
+            raise HTTPException(status_code=400, detail="La nuova password deve contenere almeno 12 caratteri.")
+        target.full_name = clean_name[:160]
+        target.email = email.strip().lower() or None
+        target.role = role
+        if new_password:
+            target.password_hash = hash_password(new_password)
+        db.commit()
+        if target.id == admin.id and not target.is_active:
+            request.session.clear()
+            return RedirectResponse("/login", status_code=303)
+        return RedirectResponse("/admin/users", status_code=303)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="Email già utilizzata da un altro account.")
     finally:
         db.close()
 
