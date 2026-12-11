@@ -10,6 +10,10 @@ import tempfile
 import csv
 import io
 import re
+import json
+import urllib.request
+import urllib.parse
+import urllib.error
 import unicodedata
 from fastapi import FastAPI, Request, Form, HTTPException, UploadFile, File
 from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse, Response
@@ -23,7 +27,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.19")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.20")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -429,6 +433,232 @@ def read_regional_profiles_file(raw, filename):
     if not parsed or len(parsed) > 10000:
         raise HTTPException(status_code=400, detail="Il file non contiene profili validi o supera 10.000 righe.")
     return parsed
+
+
+INAPP_API_BASE = os.getenv("INAPP_API_BASE_URL", "https://atlantelavoro.inapp.org/api/v2").rstrip("/")
+
+def inapp_api_get(path, params=None):
+    query = urllib.parse.urlencode(params or {})
+    url = INAPP_API_BASE + "/" + path.lstrip("/") + (("?" + query) if query else "")
+    request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "ExemplaLabEdu/1.0"})
+    try:
+        with urllib.request.urlopen(request, timeout=25) as response:
+            if response.status != 200:
+                raise ValueError("INAPP ha restituito HTTP " + str(response.status))
+            raw = response.read(25 * 1024 * 1024 + 1)
+            if len(raw) > 25 * 1024 * 1024:
+                raise ValueError("Risposta INAPP superiore a 25 MB")
+            payload = json.loads(raw.decode("utf-8-sig"))
+    except urllib.error.HTTPError as exc:
+        raise ValueError("INAPP ha restituito HTTP " + str(exc.code)) from exc
+    except urllib.error.URLError as exc:
+        raise ValueError("Servizio INAPP non raggiungibile: " + str(exc.reason)) from exc
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("La risposta INAPP non è un JSON valido") from exc
+    if isinstance(payload, dict) and str(payload.get("status", "")).lower() in {"error", "failed"}:
+        raise ValueError(str(payload.get("message") or "Errore restituito da INAPP"))
+    return payload
+
+def inapp_items(payload):
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        for key in ("results", "data", "items", "result", "qualificazioni", "repertori", "ada"):
+            value = payload.get(key)
+            if isinstance(value, list):
+                return value
+            if isinstance(value, dict):
+                found = inapp_items(value)
+                if found:
+                    return found
+    return []
+
+def inapp_value(item, *keys):
+    if not isinstance(item, dict):
+        return ""
+    normalized = {normalize_header(key): value for key, value in item.items()}
+    for key in keys:
+        value = normalized.get(normalize_header(key))
+        if value not in (None, ""):
+            return value
+    return ""
+
+def inapp_profile_region(item):
+    for key in ("repertorio", "regione", "nome_repertorio", "repertorio_riferimento"):
+        value = inapp_value(item, key)
+        if isinstance(value, dict):
+            value = " ".join(str(v) for v in value.values())
+        if value and "sardegna" in str(value).lower():
+            return True
+    return False
+
+def inapp_extract_adas(item):
+    found = []
+    for key in ("ada", "adas", "aree_di_attivita", "aree_attivita", "ada_associate"):
+        values = inapp_value(item, key)
+        if isinstance(values, dict):
+            values = [values]
+        if isinstance(values, list):
+            for ada in values:
+                if isinstance(ada, dict):
+                    code = inapp_value(ada, "codice", "codice_ada", "ada_codice", "code")
+                    title = inapp_value(ada, "titolo", "titolo_ada", "title", "descrizione")
+                    if code and re.search(r"ADA[.]?\d{2}[.]\d{2}[.]\d{2}", str(code), re.I):
+                        found.append((re.sub(r"^ADA[.]?", "ADA.", str(code).strip(), flags=re.I), str(title or code)[:250]))
+                elif isinstance(ada, str):
+                    for match in re.finditer(r"ADA[.]?\d{2}[.]\d{2}[.]\d{2}", ada, re.I):
+                        code = "ADA." + match.group(0).upper().replace("ADA.", "").replace("ADA", "")
+                        found.append((code, code))
+    if not found:
+        for key, value in item.items():
+            if isinstance(value, str):
+                for match in re.finditer(r"ADA[.]?\d{2}[.]\d{2}[.]\d{2}", value, re.I):
+                    raw = match.group(0)
+                    code = "ADA." + re.sub(r"^ADA[.]?", "", raw, flags=re.I)
+                    found.append((code, code))
+    unique = {}
+    for code, title in found:
+        unique[code] = title
+    return unique
+
+def inapp_openapi_parameters():
+    for path in ("openapi.json", "swagger.json"):
+        try:
+            spec = inapp_api_get(path)
+            paths = spec.get("paths", {}) if isinstance(spec, dict) else {}
+            for route, operations in paths.items():
+                if route.rstrip("/").endswith("/qnqr") or route.rstrip("/") == "/qnqr":
+                    operation = operations.get("get", {})
+                    return operation.get("parameters", [])
+        except Exception:
+            continue
+    return []
+
+def inapp_sync_sardinia():
+    repertory_payload = inapp_api_get("repertori")
+    repertories = inapp_items(repertory_payload)
+    sardinia = None
+    for item in repertories:
+        if isinstance(item, dict):
+            text_value = " ".join(str(v) for v in item.values()).lower()
+            if "sardegna" in text_value:
+                sardinia = item
+                break
+    if not sardinia:
+        raise ValueError("L'API non ha restituito un repertorio identificabile come Sardegna.")
+    repertory_code = inapp_value(sardinia, "codice", "codice_repertorio", "id_repertorio", "id", "code")
+    if not repertory_code:
+        raise ValueError("Il repertorio Sardegna non contiene un codice identificativo riconoscibile.")
+    parameters = {}
+    for parameter in inapp_openapi_parameters():
+        name = parameter.get("name", "")
+        normalized = normalize_header(name)
+        if any(term in normalized for term in ("repertorio", "codice", "id")):
+            parameters[name] = str(repertory_code)
+        elif any(term in normalized for term in ("pagina", "page")):
+            parameters[name] = 1
+        elif any(term in normalized for term in ("limit", "per page", "per_page", "dimensione")):
+            parameters[name] = 1000
+    qnqr_payload = inapp_api_get("qnqr", parameters)
+    raw_profiles = inapp_items(qnqr_payload)
+    profiles = []
+    for item in raw_profiles:
+        if not isinstance(item, dict):
+            continue
+        external_id = inapp_value(item, "id_qualificazione", "identificativo_qualificazione", "id_qualification", "id", "codice_qualificazione")
+        title = inapp_value(item, "titolo_qualificazione", "titolo", "denominazione", "title", "nome")
+        if not external_id or not title:
+            continue
+        region_text = " ".join(str(inapp_value(item, key)) for key in ("repertorio", "regione", "nome_repertorio"))
+        if region_text and "sardegna" not in region_text.lower():
+            continue
+        adas = inapp_extract_adas(item)
+        sep = inapp_value(item, "sep", "settore_economico_professionale")
+        sep_code = inapp_value(sep, "codice", "code", "id") if isinstance(sep, dict) else sep
+        description = inapp_value(item, "descrizione", "descrizione_qualificazione", "description")
+        profiles.append({"external_id": str(external_id)[:100], "title": str(title)[:250],
+                         "description": str(description)[:10000] or None,
+                         "sep_code": str(sep_code)[:40] if sep_code else None, "adas": adas})
+    if not profiles:
+        raise ValueError("L'endpoint QNQR ha risposto, ma non sono state riconosciute qualificazioni Sardegna. Archivio invariato.")
+    if len(profiles) > 10000:
+        raise ValueError("Numero di qualificazioni superiore al limite di sicurezza.")
+    ada_titles = {}
+    try:
+        for ada in inapp_items(inapp_api_get("ada")):
+            if isinstance(ada, dict):
+                code = inapp_value(ada, "codice", "codice_ada", "code")
+                title = inapp_value(ada, "titolo", "title", "descrizione")
+                if code and re.search(r"ADA[.]?\d{2}[.]\d{2}[.]\d{2}", str(code), re.I):
+                    normalized_code = "ADA." + re.sub(r"^ADA[.]?", "", str(code).strip(), flags=re.I)
+                    ada_titles[normalized_code] = str(title or code)[:250]
+    except Exception:
+        ada_titles = {}
+    imported = updated = linked = 0
+    db = SessionLocal()
+    try:
+        for item in profiles:
+            profile = db.scalar(select(models.RegionalProfile).where(
+                models.RegionalProfile.external_id == item["external_id"]))
+            if profile is None:
+                profile = models.RegionalProfile(external_id=item["external_id"], title=item["title"])
+                db.add(profile)
+                imported += 1
+            else:
+                updated += 1
+            profile.title = item["title"]
+            profile.description = item["description"]
+            profile.sep_code = item["sep_code"]
+            profile.source_region = "Sardegna"
+            profile.updated_at = datetime.utcnow()
+            db.flush()
+            if item["adas"]:
+                old_links = db.scalars(select(models.RegionalProfileADA).where(
+                    models.RegionalProfileADA.profile_id == profile.id)).all()
+                incoming = set(item["adas"].keys())
+                old_codes = {link.ada_code for link in old_links}
+                for link in old_links:
+                    if link.ada_code not in incoming:
+                        db.delete(link)
+                for code, title in item["adas"].items():
+                    ada_title = ada_titles.get(code, title or code)
+                    ada_record = db.get(models.RegionalADA, code)
+                    if ada_record is None:
+                        db.add(models.RegionalADA(code=code, title=ada_title))
+                    else:
+                        ada_record.title = ada_title
+                    if code not in old_codes:
+                        db.add(models.RegionalProfileADA(profile_id=profile.id, ada_code=code))
+                        linked += 1
+        db.commit()
+        return imported, updated, linked, len(profiles)
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+@app.post("/regional-repertory/sync")
+def sync_regional_repertory(request: Request, csrf: str = Form(...)):
+    check_csrf(request, csrf)
+    db = SessionLocal()
+    try:
+        user = require_user(request, db)
+        if user.role not in {"admin", "coordinatore", "segreteria"}:
+            raise HTTPException(status_code=403, detail="Permessi insufficienti.")
+    finally:
+        db.close()
+    try:
+        imported, updated_count, linked, total = inapp_sync_sardinia()
+        return RedirectResponse("/regional-repertory?sync=ok&updated=" + str(imported) +
+            "&modified=" + str(updated_count) + "&linked=" + str(linked) + "&total=" + str(total), status_code=303)
+    except ValueError as exc:
+        return RedirectResponse("/regional-repertory?sync=error&message=" +
+            urllib.parse.quote(str(exc)[:240]), status_code=303)
+    except Exception:
+        return RedirectResponse("/regional-repertory?sync=error&message=" +
+            urllib.parse.quote("Errore imprevisto durante il collegamento a INAPP. Nessun dato confermato."), status_code=303)
 
 @app.get("/regional-repertory", response_class=HTMLResponse)
 def regional_repertory_page(request: Request, q: str = "", updated: int = -1, linked: int = 0, skipped: int = 0):
