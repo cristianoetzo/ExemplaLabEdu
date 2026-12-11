@@ -27,7 +27,7 @@ from .database import Base, engine, SessionLocal
 from . import models
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
-APP_VERSION = os.getenv("APP_VERSION", "1.0.22")
+APP_VERSION = os.getenv("APP_VERSION", "1.0.23")
 DATA_DIR = Path(os.getenv("DATA_DIR", "/app/data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 secret_file = DATA_DIR / "session.secret"
@@ -457,37 +457,8 @@ def inapp_public_page():
         raise ValueError("Portale pubblico INAPP non raggiungibile: " + str(exc.reason)) from exc
 
 def inapp_public_sardinia_profiles(html):
-    try:
-        from bs4 import BeautifulSoup
-    except ImportError as exc:
-        raise ValueError("Componente di lettura HTML non installato.") from exc
+    from bs4 import BeautifulSoup
     soup = BeautifulSoup(html, "html.parser")
-    leaf_tags = {"li", "p", "a", "span", "div", "strong", "em", "h1", "h2", "h3", "h4", "h5", "h6"}
-    candidates = []
-    for node in soup.find_all(string=True):
-        if node.strip().casefold() == "sardegna":
-            parent = node.parent
-            for _ in range(10):
-                if parent is None:
-                    break
-                blocks = []
-                for item in parent.find_all(list(leaf_tags)):
-                    if item.find(list(leaf_tags)) is None:
-                        value = " ".join(item.stripped_strings)
-                        if value:
-                            blocks.append(value)
-                if len(blocks) > len(candidates):
-                    candidates = blocks
-                parent = parent.parent
-            break
-    if not candidates:
-        raise ValueError("La sezione Sardegna non è stata individuata nella pagina pubblica INAPP.")
-    try:
-        sardinia_index = next(i for i, value in enumerate(candidates) if value.strip().casefold() == "sardegna")
-    except StopIteration:
-        sardinia_index = next((i for i, value in enumerate(candidates) if "sardegna" in value.casefold()), -1)
-    if sardinia_index < 0:
-        raise ValueError("Sezione Sardegna non riconosciuta nella pagina INAPP.")
     sector_names = {
         "01":"Agricoltura, silvicoltura e pesca", "02":"Produzioni alimentari",
         "03":"Legno e arredo", "04":"Carta e cartotecnica",
@@ -503,33 +474,46 @@ def inapp_public_sardinia_profiles(html):
         "21":"Servizi di attività ricreative e sportive", "22":"Servizi culturali e di spettacolo",
         "23":"Servizi turistici", "24":"Area comune"
     }
+    region_node = soup.find(string=lambda value: value and value.strip().casefold() == "sardegna")
+    if region_node is None:
+        raise ValueError("La sezione Sardegna non è stata individuata nella pagina pubblica INAPP.")
     profiles = []
     current_sep = None
-    current_sector = None
     seen_sectors = set()
-    for value in candidates[sardinia_index + 1:]:
-        value = re.sub(r"\s+", " ", value).strip()
+    seen_titles = set()
+    # Il portale rende i nomi dei profili come nodi testuali separati:
+    # si percorre il documento in ordine e ci si ferma all'inizio della regione successiva.
+    for node in region_node.find_all_next(string=True):
+        value = re.sub(r"\s+", " ", str(node)).strip()
         if not value:
             continue
-        code_match = re.fullmatch(r"(0[1-9]|1[0-9]|2[0-4])", value)
-        if code_match:
-            next_sector = code_match.group(1)
-            if next_sector in seen_sectors and next_sector == "01" and len(seen_sectors) >= 15:
-                break
-            current_sep = next_sector
-            current_sector = sector_names.get(current_sep)
+        normalized = value.casefold()
+        if normalized in {"sicilia", "toscana", "umbria", "valle d'aosta", "veneto"}:
+            break
+        if re.fullmatch(r"(0[1-9]|1[0-9]|2[0-4])", value):
+            current_sep = value
             seen_sectors.add(current_sep)
             continue
-        if current_sep and value.casefold() == (current_sector or "").casefold():
+        if current_sep is None:
             continue
-        # I profili sono letti solo da elementi distinti della sezione Sardegna.
-        if current_sep and len(value) >= 4 and not value.lower().startswith(("processo ", "sequenza ")):
-            if value.casefold() not in {x["title"].casefold() for x in profiles}:
-                profiles.append({
-                    "external_id": "public-sardegna-" + current_sep + "-" + hashlib.sha256(value.casefold().encode("utf-8")).hexdigest()[:16],
-                    "title": value[:250], "description": None, "sep_code": current_sep
-                })
-    # Controllo conservativo: evita di importare una pagina incompleta o una sezione errata.
+        if normalized in {name.casefold() for name in sector_names.values()}:
+            continue
+        if normalized.startswith(("processo ", "sequenza ", "ada.", "qnqr")):
+            continue
+        # Esclude elementi di navigazione e testi non riconducibili a una qualifica.
+        if len(value) < 4 or len(value) > 250:
+            continue
+        if node.parent and node.parent.name in {"script", "style", "noscript", "svg"}:
+            continue
+        if normalized in seen_titles:
+            continue
+        # I testi dei profili della sezione regionale sono distinti dai codici SEP
+        # e dai titoli dei settori; non si deducono associazioni ADA.
+        seen_titles.add(normalized)
+        profiles.append({
+            "external_id": "public-sardegna-" + current_sep + "-" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16],
+            "title": value[:250], "description": None, "sep_code": current_sep
+        })
     distinct_sectors = {item["sep_code"] for item in profiles}
     if len(profiles) < 100 or len(profiles) > 1000 or len(distinct_sectors) < 15:
         raise ValueError(
