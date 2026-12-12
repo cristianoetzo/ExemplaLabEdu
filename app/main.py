@@ -26,6 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from .database import Base, engine, SessionLocal
 from . import models
 from .validation import parse_finite_number
+from .logging import startup_log, shutdown_log, log_info, log_error, get_daily_logger, verify_database_integrity
 
 APP_NAME = os.getenv("APP_NAME", "ExemplaLabEdu")
 VERSION_FILE = Path(__file__).resolve().parent.parent / "VERSION"
@@ -43,6 +44,11 @@ if not secret_file.exists():
     with os.fdopen(fd, "w") as stream:
         stream.write(secrets.token_urlsafe(48))
 SESSION_SECRET = secret_file.read_text().strip()
+
+# Verifica integrità database prima di creare tabelle
+verify_database_integrity()
+startup_log()
+
 Base.metadata.create_all(bind=engine)
 edition_columns = {column['name'] for column in inspect(engine).get_columns('course_editions')}
 with engine.begin() as connection:
